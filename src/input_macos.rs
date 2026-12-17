@@ -31,6 +31,10 @@ unsafe extern "C" {
     fn CGEventGetFlags(event: Ref) -> u64;
     fn CGEventGetTimestamp(event: Ref) -> u64;
     fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
+    fn CGEventSourceFlagsState(state: u32) -> u64;
+    fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
+    fn CGEventSetFlags(event: Ref, flags: u64);
+    fn CGEventPost(tap: u32, event: Ref);
     static kAXTrustedCheckOptionPrompt: Ref;
 }
 
@@ -203,6 +207,44 @@ fn c_pressed(now: u64) {
     } else {
         SEQ_BEFORE.store(clip::sequence(), Relaxed);
         LAST_C.store(now, Relaxed);
+    }
+}
+
+/// The app being worked in, by process id, so it can cross threads.
+pub fn foreground() -> isize {
+    objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .frontmostApplication()
+        .map_or(0, |a| a.processIdentifier() as isize)
+}
+
+/// Presses Cmd+V in `app`. Does nothing if the user has moved to another app since,
+/// or keeps a modifier held: the text is still in the clipboard.
+pub fn paste(app: isize) {
+    const KEY_V: u16 = 9;
+    const HID_STATE: u32 = 1;
+    // The text can be ready before the shortcut is released, and a held key would
+    // turn Cmd+V into something else.
+    let held = || unsafe { CGEventSourceFlagsState(HID_STATE) } & (FLAG_SHIFT | FLAG_CONTROL | FLAG_OPTION | FLAG_COMMAND) != 0;
+    let start = Instant::now();
+    while held() {
+        if start.elapsed() > Duration::from_secs(2) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if foreground() != app || CAPTURING.load(Relaxed) {
+        return;
+    }
+    unsafe {
+        for down in [true, false] {
+            let e = CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down);
+            if e.is_null() {
+                return;
+            }
+            CGEventSetFlags(e, FLAG_COMMAND);
+            CGEventPost(0, e); // kCGHIDEventTap
+            CFRelease(e);
+        }
     }
 }
 

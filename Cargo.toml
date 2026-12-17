@@ -35,7 +35,7 @@ gpui_platform = { version = "0.3.0", default-features = false, features = ["font
 cpal = "0.16"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["NSDictionary", "NSString", "NSValue"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSEvent", "NSPasteboard", "NSScreen", "NSRunningApplication"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSEvent", "NSPasteboard", "NSScreen", "NSRunningApplication", "NSWorkspace"] }
 security-framework = "3"
 tray-icon = "0.21"
 png = "0.17"

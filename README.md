@@ -22,7 +22,7 @@ Models are downloaded from Settings, in the menu bar icon's menu.
 
 On first launch macOS asks for two permissions: **Accessibility** (System Settings › Privacy &
 Security › Accessibility), which the shortcuts need, and the microphone. The build is signed ad hoc,
-so after each reinstall macOS forgets the Accessibility permission: remove Parlo from that list and
+so after each reinstall macOS forgets the Accessibility permission (which "Paste automatically" also needs): remove Parlo from that list and
 turn it on again.
 
 To uninstall: quit Parlo from its menu, then delete `/Applications/Parlo.app`,
