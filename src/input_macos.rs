@@ -1,0 +1,331 @@
+//! The mic hotkey and the Cmd+C+C detector, from one keyboard event tap on its own
+//! thread, plus the menu bar icon. The tap needs the Accessibility permission.
+use crate::{Event, clip, config::Hotkey, send};
+use std::{
+    ffi::c_void,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+/// How quickly the second C must follow the first.
+const DOUBLE_MS: u64 = 500;
+
+static HOTKEY: Mutex<Option<Hotkey>> = Mutex::new(None);
+static BOUND: AtomicBool = AtomicBool::new(true);
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+static LAST_C: AtomicU64 = AtomicU64::new(0);
+static SEQ_BEFORE: AtomicU32 = AtomicU32::new(0);
+static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+type Ref = *const c_void;
+type TapCallback = extern "C" fn(Ref, u32, Ref, *mut c_void) -> Ref;
+
+#[link(name = "ApplicationServices", kind = "framework")]
+unsafe extern "C" {
+    fn CGEventTapCreate(tap: u32, place: u32, options: u32, mask: u64, cb: TapCallback, info: *mut c_void) -> Ref;
+    fn CGEventTapEnable(tap: Ref, enable: bool);
+    fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
+    fn CGEventGetFlags(event: Ref) -> u64;
+    fn CGEventGetTimestamp(event: Ref) -> u64;
+    fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
+    static kAXTrustedCheckOptionPrompt: Ref;
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    fn CFMachPortCreateRunLoopSource(alloc: Ref, port: Ref, order: isize) -> Ref;
+    fn CFRunLoopGetCurrent() -> Ref;
+    fn CFRunLoopAddSource(rl: Ref, source: Ref, mode: Ref);
+    fn CFRunLoopRun();
+    fn CFDictionaryCreate(alloc: Ref, keys: *const Ref, values: *const Ref, n: isize, kcb: Ref, vcb: Ref) -> Ref;
+    fn CFRelease(r: Ref);
+    static kCFRunLoopCommonModes: Ref;
+    static kCFBooleanTrue: Ref;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+}
+
+const KEY_DOWN: u32 = 10;
+const KEY_UP: u32 = 11;
+const TAP_DISABLED_BY_TIMEOUT: u32 = 0xFFFF_FFFE;
+const TAP_DISABLED_BY_USER_INPUT: u32 = 0xFFFF_FFFF;
+const FIELD_AUTOREPEAT: u32 = 8;
+const FIELD_KEYCODE: u32 = 9;
+
+const FLAG_SHIFT: u64 = 0x2_0000;
+const FLAG_CONTROL: u64 = 0x4_0000;
+const FLAG_OPTION: u64 = 0x8_0000;
+const FLAG_COMMAND: u64 = 0x10_0000;
+
+const KEY_C: i64 = 8;
+const KEY_ESCAPE: i64 = 53;
+
+/// Same bits as on Windows, with Option as Alt and Command as the Windows key.
+fn mods(flags: u64) -> u32 {
+    [(FLAG_OPTION, 1), (FLAG_CONTROL, 2), (FLAG_SHIFT, 4), (FLAG_COMMAND, 8)]
+        .iter()
+        .filter(|(f, _)| flags & f != 0)
+        .map(|(_, b)| b)
+        .sum()
+}
+
+/// Whether macOS lets Parlo see the keyboard. `ask` shows the system prompt.
+pub fn trusted(ask: bool) -> bool {
+    unsafe {
+        let keys = [kAXTrustedCheckOptionPrompt];
+        let values = [if ask { kCFBooleanTrue } else { std::ptr::null() }];
+        if !ask {
+            return AXIsProcessTrustedWithOptions(std::ptr::null());
+        }
+        let dict = CFDictionaryCreate(
+            std::ptr::null(),
+            keys.as_ptr(),
+            values.as_ptr(),
+            1,
+            &raw const kCFTypeDictionaryKeyCallBacks as Ref,
+            &raw const kCFTypeDictionaryValueCallBacks as Ref,
+        );
+        let ok = AXIsProcessTrustedWithOptions(dict);
+        CFRelease(dict);
+        ok
+    }
+}
+
+pub fn start(hotkey: Hotkey) {
+    *HOTKEY.lock().unwrap() = Some(hotkey);
+    std::thread::spawn(|| {
+        // Until the permission is granted the tap can't be made: ask once, then wait.
+        let mut asked = false;
+        let tap = loop {
+            let tap = unsafe {
+                CGEventTapCreate(
+                    0, // kCGHIDEventTap
+                    0, // head insert
+                    0, // active: may swallow the hotkey
+                    1 << KEY_DOWN | 1 << KEY_UP,
+                    callback,
+                    std::ptr::null_mut(),
+                )
+            };
+            if !tap.is_null() {
+                break tap;
+            }
+            if !asked {
+                asked = true;
+                BOUND.store(false, Relaxed);
+                send(Event::HotkeyBound(false));
+                trusted(true);
+            }
+            std::thread::sleep(Duration::from_secs(2));
+        };
+        TAP.store(tap as *mut _, Relaxed);
+        BOUND.store(true, Relaxed);
+        send(Event::HotkeyBound(true));
+        send(Event::Ready(Instant::now()));
+        unsafe {
+            let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+            CGEventTapEnable(tap, true);
+            CFRunLoopRun();
+        }
+    });
+}
+
+pub fn rebind(hotkey: Hotkey) {
+    *HOTKEY.lock().unwrap() = Some(hotkey);
+    send(Event::HotkeyBound(BOUND.load(Relaxed)));
+}
+
+/// While on, the next key press is reported as `HotkeyCaptured` instead of acting.
+pub fn capture(on: bool) {
+    CAPTURING.store(on, Relaxed);
+}
+
+/// Runs for every keystroke, so it only compares a few numbers and never stores or
+/// forwards what was typed. Returning null swallows the event.
+extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, _: *mut c_void) -> Ref {
+    if kind == TAP_DISABLED_BY_TIMEOUT || kind == TAP_DISABLED_BY_USER_INPUT {
+        let tap = TAP.load(Relaxed);
+        if !tap.is_null() {
+            unsafe { CGEventTapEnable(tap, true) };
+        }
+        return event;
+    }
+    let (code, repeat, flags) = unsafe {
+        (
+            CGEventGetIntegerValueField(event, FIELD_KEYCODE),
+            CGEventGetIntegerValueField(event, FIELD_AUTOREPEAT) != 0,
+            CGEventGetFlags(event),
+        )
+    };
+    let m = mods(flags);
+    if CAPTURING.load(Relaxed) {
+        if kind == KEY_DOWN && !repeat {
+            captured(code, m);
+        }
+        return std::ptr::null();
+    }
+    let hotkey = *HOTKEY.lock().unwrap();
+    if let Some(h) = hotkey
+        && h.vk == code as u32
+        && h.mods == m
+    {
+        if kind == KEY_DOWN && !repeat {
+            send(Event::MicKey);
+        }
+        return std::ptr::null();
+    }
+    if kind == KEY_DOWN {
+        if code == KEY_C && m == 8 {
+            if !repeat {
+                c_pressed(unsafe { CGEventGetTimestamp(event) } / 1_000_000);
+            }
+        } else {
+            LAST_C.store(0, Relaxed);
+        }
+    }
+    event
+}
+
+fn c_pressed(now: u64) {
+    let last = LAST_C.load(Relaxed);
+    if last != 0 && now.wrapping_sub(last) <= DOUBLE_MS {
+        LAST_C.store(0, Relaxed);
+        let before = SEQ_BEFORE.load(Relaxed);
+        std::thread::spawn(move || {
+            if let Some(text) = clip::wait_for_copy(before) {
+                send(Event::Translate(text));
+            }
+        });
+    } else {
+        SEQ_BEFORE.store(clip::sequence(), Relaxed);
+        LAST_C.store(now, Relaxed);
+    }
+}
+
+/// Function keys, and keys this table doesn't know (media keys and the like), can be
+/// shortcuts on their own. A bare letter can't: it would become untypable.
+fn standalone(code: i64) -> bool {
+    matches!(code, 96..=101 | 103 | 105..=107 | 109 | 111 | 113 | 118 | 120 | 122 | 64 | 79 | 80 | 90)
+        || name(code as u32).is_none()
+}
+
+fn captured(code: i64, mods: u32) {
+    let pick = if code == KEY_ESCAPE && mods == 0 {
+        None
+    } else if mods & !4 == 0 && !standalone(code) {
+        return;
+    } else {
+        Some(Hotkey { mods, vk: code as u32 })
+    };
+    CAPTURING.store(false, Relaxed);
+    send(Event::HotkeyCaptured(pick));
+}
+
+fn name(code: u32) -> Option<&'static str> {
+    const ANSI: [&str; 51] = [
+        "A", "S", "D", "F", "H", "G", "Z", "X", "C", "V", "§", "B", "Q", "W", "E", "R", "Y", "T", "1", "2", "3",
+        "4", "6", "5", "=", "9", "7", "-", "8", "0", "]", "O", "U", "[", "I", "P", "Return", "L", "J", "'", "K",
+        ";", "\\", ",", "/", "N", "M", ".", "Tab", "Space", "`",
+    ];
+    Some(match code {
+        0..=50 => ANSI[code as usize],
+        51 => "Delete",
+        53 => "Esc",
+        96 => "F5",
+        97 => "F6",
+        98 => "F7",
+        99 => "F3",
+        100 => "F8",
+        101 => "F9",
+        103 => "F11",
+        105 => "F13",
+        106 => "F16",
+        107 => "F14",
+        109 => "F10",
+        111 => "F12",
+        113 => "F15",
+        118 => "F4",
+        120 => "F2",
+        122 => "F1",
+        64 => "F17",
+        79 => "F18",
+        80 => "F19",
+        90 => "F20",
+        123 => "←",
+        124 => "→",
+        125 => "↓",
+        126 => "↑",
+        _ => return None,
+    })
+}
+
+pub fn label(h: Hotkey) -> String {
+    let mut s = String::new();
+    for (bit, sym) in [(2, "⌃"), (1, "⌥"), (4, "⇧"), (8, "⌘")] {
+        if h.mods & bit != 0 {
+            s += sym;
+        }
+    }
+    match name(h.vk) {
+        Some(n) => s + n,
+        None => s + &format!("Key {}", h.vk),
+    }
+}
+
+// ---------------------------------------------------------------- menu bar
+
+/// The menu bar icon. Call on the main thread once the app has started, and keep it.
+pub fn tray() -> Option<tray_icon::TrayIcon> {
+    use tray_icon::{
+        TrayIconBuilder,
+        menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
+    };
+    let menu = Menu::new();
+    let items = [
+        MenuItem::with_id("dictate", "Start or stop dictation", true, None),
+        MenuItem::with_id("translate", "Translate clipboard", true, None),
+        MenuItem::with_id("settings", "Settings…", true, None),
+        MenuItem::with_id("quit", "Quit Parlo", true, None),
+    ];
+    menu.append_items(&[&items[0], &items[1], &PredefinedMenuItem::separator(), &items[2], &items[3]]).ok()?;
+    MenuEvent::set_event_handler(Some(|e: MenuEvent| match e.id.0.as_str() {
+        "dictate" => send(Event::MicKey),
+        "translate" => {
+            if let Some(t) = clip::read().filter(|t| !t.trim().is_empty()) {
+                send(Event::Translate(t));
+            }
+        }
+        "settings" => send(Event::Settings),
+        "quit" => send(Event::Quit),
+        _ => {}
+    }));
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_tooltip("Parlo")
+        .with_icon(icon()?)
+        .build()
+        .ok()
+}
+
+/// The 32 px picture from the Windows icon file, which holds PNGs.
+fn icon() -> Option<tray_icon::Icon> {
+    let ico: &[u8] = include_bytes!("../assets/parlo.ico");
+    let count = u16::from_le_bytes([ico[4], ico[5]]) as usize;
+    let entry = (0..count).map(|i| &ico[6 + 16 * i..22 + 16 * i]).find(|e| e[0] == 32)?;
+    let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+    let at = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+    let mut decoder = png::Decoder::new(ico.get(at..at + len)?);
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buf).ok()?;
+    if info.color_type != png::ColorType::Rgba {
+        return None;
+    }
+    buf.truncate(info.buffer_size());
+    tray_icon::Icon::from_rgba(buf, info.width, info.height).ok()
+}
