@@ -2,10 +2,16 @@
 //! Parlo: press the mic key to dictate into the clipboard, press Ctrl+C+C to translate
 //! the selection. See README.md for how the pieces fit together.
 
+#[cfg_attr(windows, path = "audio_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "audio_macos.rs")]
 mod audio;
+#[cfg_attr(windows, path = "clip_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "clip_macos.rs")]
 mod clip;
 mod config;
 mod engine;
+#[cfg_attr(windows, path = "input_windows.rs")]
+#[cfg_attr(target_os = "macos", path = "input_macos.rs")]
 mod input;
 mod lang;
 mod models;
@@ -101,11 +107,17 @@ fn main() {
         ["--microphone", seconds] => return cli(|| cli_microphone(seconds)),
         ["--transcribe", wav] => return cli(|| cli_transcribe(wav)),
         ["--translate", to, text] => return cli(|| cli_translate(to, text)),
+        #[cfg(windows)]
         ["--quit"] => return tell_running(windows::Win32::UI::WindowsAndMessaging::WM_CLOSE),
+        #[cfg(not(windows))]
+        ["--quit"] => return tell_running("quit"),
         _ => {}
     }
     if already_running() {
+        #[cfg(windows)]
         return tell_running(input::WM_SHOW);
+        #[cfg(not(windows))]
+        return tell_running("show");
     }
 
     let (tx, mut rx) = mpsc::unbounded();
@@ -114,7 +126,18 @@ fn main() {
     // Before the UI toolkit starts, so the shortcuts work as early as possible.
     input::start(cfg.hotkey);
 
-    gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit).run(move |cx| {
+    let app = gpui_platform::application().with_quit_mode(gpui::QuitMode::Explicit);
+    // A menu bar app: no Dock icon or menu bar of its own.
+    #[cfg(target_os = "macos")]
+    let app = app.with_windowing(gpui::WindowingRequest::Headless);
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| ui::settings::open(cx));
+    app.run(move |cx| {
+        #[cfg(target_os = "macos")]
+        {
+            // Lives as long as the app; dropping it would remove the icon.
+            std::mem::forget(input::tray());
+        }
         let first_run = !cfg.first_run_done;
         let no_model = models::get(&cfg.speech_model).is_none_or(|m| !m.installed());
         cx.set_global(Parlo {
@@ -455,10 +478,16 @@ pub fn close_popup(copy: bool, cx: &mut App) {
     {
         clip::write(&popup.output);
     }
+    // Give the keyboard back to the app the text came from.
+    #[cfg(target_os = "macos")]
+    if !cx.global::<Parlo>().settings.is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok()) {
+        cx.hide();
+    }
 }
 
 // ---------------------------------------------------------------- process plumbing
 
+#[cfg(windows)]
 fn already_running() -> bool {
     use windows::{
         Win32::{Foundation::*, System::Threading::CreateMutexW},
@@ -471,6 +500,7 @@ fn already_running() -> bool {
     }
 }
 
+#[cfg(windows)]
 fn tell_running(msg: u32) {
     use windows::Win32::{Foundation::*, UI::WindowsAndMessaging::*};
     unsafe {
@@ -479,6 +509,42 @@ fn tell_running(msg: u32) {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
             let _ = PostMessageW(Some(hwnd), msg, WPARAM(0), LPARAM(0));
         }
+    }
+}
+
+#[cfg(not(windows))]
+fn socket() -> std::path::PathBuf {
+    config::data_dir().join("parlo.sock")
+}
+
+/// A socket in the data folder marks the running copy, and takes "show" and "quit".
+#[cfg(not(windows))]
+fn already_running() -> bool {
+    use std::{io::BufRead, os::unix::net::*};
+    if UnixStream::connect(socket()).is_ok() {
+        return true;
+    }
+    let _ = std::fs::remove_file(socket()); // left by a crash
+    let Ok(listener) = UnixListener::bind(socket()) else { return false };
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let _ = std::io::BufReader::new(stream).read_line(&mut line);
+            match line.trim() {
+                "show" => send(Event::Settings),
+                "quit" => send(Event::Quit),
+                _ => {}
+            }
+        }
+    });
+    false
+}
+
+#[cfg(not(windows))]
+fn tell_running(msg: &str) {
+    use std::io::Write;
+    if let Ok(mut s) = std::os::unix::net::UnixStream::connect(socket()) {
+        let _ = writeln!(s, "{msg}");
     }
 }
 

@@ -5,7 +5,6 @@
 use std::{
     ffi::{CStr, CString, c_char, c_int, c_void},
     io::{self, Read, Write},
-    os::windows::ffi::OsStrExt,
     path::{Path, PathBuf},
     sync::{
         Arc,
@@ -55,10 +54,33 @@ fn engine_dir(name: &str) -> PathBuf {
     exe.parent().unwrap_or(Path::new(".")).join(name)
 }
 
+#[cfg(windows)]
 type Lib = libloading::os::windows::Library;
+#[cfg(not(windows))]
+type Lib = libloading::Library;
 
-fn load(dir: &Path, dll: &str) -> Result<Lib, String> {
+/// The library file for a name like "llama": llama.dll, or on macOS the dylib the
+/// install script put there (libllama.1.dylib from llama.cpp, libtranscribe.dylib).
+fn lib_file(dir: &Path, name: &str) -> String {
+    if cfg!(windows) {
+        return format!("{name}.dll");
+    }
+    let versioned = format!("lib{name}.1.dylib");
+    if dir.join(&versioned).exists() { versioned } else { format!("lib{name}.dylib") }
+}
+
+#[cfg(not(windows))]
+fn load(dir: &Path, name: &str) -> Result<Lib, String> {
+    let dll = lib_file(dir, name);
+    // The dylibs find each other through @loader_path, so an absolute path is enough.
+    unsafe { Lib::new(dir.join(&dll)) }.map_err(|e| format!("Couldn't load {dll}: {e}"))
+}
+
+#[cfg(windows)]
+fn load(dir: &Path, name: &str) -> Result<Lib, String> {
+    use std::os::windows::ffi::OsStrExt;
     const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 8;
+    let dll = &lib_file(dir, name);
     let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
     unsafe {
         // So the CPU backend finds the runtime DLLs that sit beside it.
@@ -118,7 +140,7 @@ const INPUT_TOO_SHORT: u32 = 21;
 
 fn speech(model: &str, out: &mut impl Write) -> Result<(), String> {
     let dir = engine_dir("speech");
-    let lib = load(&dir, "transcribe.dll")?;
+    let lib = load(&dir, "transcribe")?;
     let log_set = sym!(lib, "transcribe_log_set", unsafe extern "C" fn(LogCb, P));
     let init = sym!(lib, "transcribe_init_backends", unsafe extern "C" fn(*const c_char) -> u32);
     let load_init = sym!(lib, "transcribe_model_load_params_init", unsafe extern "C" fn(*mut TLoad));
@@ -185,7 +207,7 @@ fn speech(model: &str, out: &mut impl Write) -> Result<(), String> {
 // ---------------------------------------------------------------- translation
 
 // Layouts from llama.cpp b13327, include/llama.h. They are passed by value, so the
-// DLL has to be exactly that build; install.ps1 pins it.
+// DLL has to be exactly that build; install.ps1 and install.sh pin it.
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct LModel {
@@ -253,8 +275,8 @@ const N_BATCH: usize = 2048;
 
 fn translate(model: &str, out: &mut impl Write) -> Result<(), String> {
     let dir = engine_dir("translate");
-    let lib = load(&dir, "llama.dll")?;
-    let ggml = load(&dir, "ggml.dll")?;
+    let lib = load(&dir, "llama")?;
+    let ggml = load(&dir, "ggml")?;
     let load_all =
         sym!(ggml, "ggml_backend_load_all_from_path", unsafe extern "C" fn(*const c_char));
     let log_set = sym!(lib, "llama_log_set", unsafe extern "C" fn(LogCb, P));

@@ -1,14 +1,34 @@
 # Parlo
 
-A small Windows tray app with two shortcuts:
+A small tray app for Windows and macOS (Apple silicon) with two shortcuts:
 
-- **Mic key** (Win+Ctrl+.): press to start dictating, press again to stop. The text lands in the clipboard.
+- **Mic key** (Win+Ctrl+., on a Mac ⌘⌃.): press to start dictating, press again to stop. The text lands in the clipboard.
   Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
-- **Ctrl+C+C**: translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
+- **Ctrl+C+C** (on a Mac ⌘C+C): translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
-Speech and translation run on this PC's GPU. DeepL is available as an option with your own API key.
+Speech and translation run on this computer's GPU. DeepL is available as an option with your own API key.
 
 ## Install or update
+
+### macOS
+
+```sh
+./install.sh
+```
+
+Needs Rust and the Xcode command line tools. It builds the app, downloads the two engines (pinned
+versions, checked by SHA-256) and installs `/Applications/Parlo.app`, which lives in the menu bar.
+Models are downloaded from Settings, in the menu bar icon's menu.
+
+On first launch macOS asks for two permissions: **Accessibility** (System Settings › Privacy &
+Security › Accessibility), which the shortcuts need, and the microphone. The build is signed ad hoc,
+so after each reinstall macOS forgets the Accessibility permission: remove Parlo from that list and
+turn it on again.
+
+To uninstall: quit Parlo from its menu, then delete `/Applications/Parlo.app`,
+`~/Library/Application Support/Parlo` (settings and models) and `~/Library/LaunchAgents/app.parlo.plist`.
+
+### Windows
 
 ```powershell
 ./install.ps1
@@ -26,8 +46,9 @@ To uninstall: quit Parlo, turn off "Start when I sign in", then delete `%LOCALAP
 | File | Job |
 | --- | --- |
 | `src/main.rs` | App state and what each event does |
-| `src/input.rs` | Mic hotkey, Ctrl+C+C keyboard hook, tray icon |
-| `src/audio.rs` | Microphone capture (WASAPI) |
+| `src/input_*.rs` | Mic hotkey, Ctrl+C+C keyboard hook, tray icon (Win32 / CGEventTap) |
+| `src/audio_*.rs` | Microphone capture (WASAPI / Core Audio) |
+| `src/clip_*.rs` | Clipboard |
 | `src/engine.rs` | Starts, feeds and stops the engine processes; DeepL client |
 | `src/worker.rs` | Runs inside those processes: transcribe.cpp and llama.cpp |
 | `src/models.rs` | Model list and downloader |
@@ -41,7 +62,10 @@ The GPU driver recompiles shaders after Parlo or the driver is updated, which ta
 Parlo notices and does it in the background shortly after starting.
 
 `worker.rs` mirrors C struct layouts from transcribe.cpp 0.6.0 and llama.cpp b13327. When changing
-either version in `install.ps1`, check those structs against the new headers.
+either version in `install.ps1` or `install.sh`, check those structs against the new headers.
+
+On macOS, gpui compiles its Metal shaders when Parlo starts (`runtime_shaders`), so building doesn't
+need Xcode's separate Metal toolchain.
 
 ## Choosing the models
 
@@ -59,6 +83,9 @@ For translation, Hy-MT3 7B beat the 1.8B in all five directions tested (chrF, 60
 got tone and everyday words right where the 1.8B slipped.
 
 ## Testing
+
+On macOS, run the same commands with `target/release/parlo` after `./install.sh` has put the engines
+beside it. `say -o clip.wav --data-format=LEI16@16000 "some text"` makes a test recording.
 
 ```powershell
 cargo test --release

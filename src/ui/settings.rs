@@ -268,7 +268,7 @@ fn deepl_row(t: Theme, p: &Parlo) -> Stateful<Div> {
     let on = has_key && p.cfg.translate_model == DEEPL;
     let lines = [
         "Sends the selected text to DeepL. Needs your own API key and internet.",
-        "The key is kept in Windows Credential Manager",
+        if cfg!(windows) { "The key is kept in Windows Credential Manager" } else { "The key is kept in your keychain" },
     ];
     option_row(t, DEEPL, false, on, "DeepL", false, lines, action.into_any_element())
         .when(has_key && !on, |d| d.hover(|s| s.bg(t.hover)))
@@ -306,8 +306,10 @@ impl Render for Settings {
                             "Press the key you want, or Esc to keep the current one"
                         } else if p.hotkey_ok {
                             "Press once to start, again to stop"
-                        } else {
+                        } else if cfg!(windows) {
                             "Another app is using this shortcut. Close it or pick a different key."
+                        } else {
+                            "Allow Parlo in System Settings › Privacy & Security › Accessibility."
                         }),
                 ),
             )
@@ -410,7 +412,11 @@ impl Render for Settings {
                     .child(heading(
                         t,
                         "Translation",
-                        "Select text anywhere, hold Ctrl and press C twice.",
+                        if cfg!(windows) {
+                            "Select text anywhere, hold Ctrl and press C twice."
+                        } else {
+                            "Select text anywhere, hold ⌘ and press C twice."
+                        },
                     ))
                     .child(card(t).children(models(Kind::Translate)).child(deepl_row(t, p)))
                     .child(

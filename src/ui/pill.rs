@@ -4,6 +4,7 @@ use super::*;
 use crate::{Event, Parlo, Pill, cancel_dictation, send};
 use gpui::{Context, Task, size};
 use std::{collections::VecDeque, time::Duration};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const BARS: usize = 30;
@@ -19,6 +20,8 @@ pub struct PillView {
 pub fn open(cx: &mut App) {
     let options = floating(size(px(340.0), px(52.0)), 52.0, Place::Bottom, false, cx);
     cx.open_window(options, |window, cx| {
+        // On macOS a pop-up is already a panel that doesn't take focus.
+        #[cfg(windows)]
         if let Some(h) = hwnd(window) {
             unsafe {
                 let style = GetWindowLongPtrW(h, GWL_EXSTYLE) | WS_EX_NOACTIVATE.0 as isize;
@@ -111,7 +114,7 @@ impl Render for PillView {
                             .on_click(|_, _, cx| cancel_dictation(cx)),
                     )
             }
-            Pill::Working => message('\u{E720}', t.accent, "Transcribing…"),
+            Pill::Working => message(MIC, t.accent, "Transcribing…"),
             Pill::Done(text) => message(CHECK, t.accent, &format!("Copied: {text}")),
             Pill::Problem(text) => message(WARN, t.danger, text),
         };

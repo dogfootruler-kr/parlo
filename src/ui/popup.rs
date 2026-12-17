@@ -48,7 +48,7 @@ fn on_key(e: &KeyDownEvent, cx: &mut App) {
     match k.key.as_str() {
         "escape" => close_popup(false, cx),
         "enter" => close_popup(true, cx),
-        "c" if k.modifiers.control && !e.is_held => close_popup(true, cx),
+        "c" if (k.modifiers.control || k.modifiers.platform) && !e.is_held => close_popup(true, cx),
         "tab" => {
             let p = cx.global::<Parlo>();
             let Some(popup) = &p.popup else { return };

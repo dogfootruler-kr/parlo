@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, path::PathBuf};
+#[cfg(windows)]
 use windows::{
     Win32::{Security::Credentials::*, System::Registry::*},
     core::{HSTRING, PWSTR, w},
@@ -7,8 +8,10 @@ use windows::{
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Debug)]
 pub struct Hotkey {
-    /// MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8
+    /// MOD_ALT = 1, MOD_CONTROL = 2, MOD_SHIFT = 4, MOD_WIN = 8. On macOS: Option,
+    /// Control, Shift, Command.
     pub mods: u32,
+    /// A Windows virtual key, or a macOS key code.
     pub vk: u32,
 }
 
@@ -35,8 +38,8 @@ impl Default for Config {
         Self {
             speech_model: "cohere-2".into(),
             translate_model: "hymt3-7b".into(),
-            // What the keyboard's mic key sends: Win+Ctrl+.
-            hotkey: Hotkey { mods: 2 | 8, vk: 0xBE },
+            // What the keyboard's mic key sends: Win+Ctrl+. (on a Mac, Cmd+Ctrl+.)
+            hotkey: Hotkey { mods: 2 | 8, vk: if cfg!(windows) { 0xBE } else { 47 } },
             languages: ["en", "fr", "ko"].map(String::from).to_vec(),
             targets: HashMap::new(),
             remove_fillers: true,
@@ -49,7 +52,12 @@ impl Default for Config {
 
 pub fn data_dir() -> PathBuf {
     let base = std::env::var_os("PARLO_DATA").map(PathBuf::from).unwrap_or_else(|| {
-        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Parlo")
+        if cfg!(windows) {
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Parlo")
+        } else {
+            PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+                .join("Library/Application Support/Parlo")
+        }
     });
     let _ = fs::create_dir_all(&base);
     base
@@ -87,6 +95,7 @@ impl Config {
 
 /// Changes whenever the GPU driver would have to recompile its shaders: it caches
 /// them per program file and drops them on a driver update.
+#[cfg(windows)]
 pub fn shader_key(models: &str) -> String {
     let exe = std::env::current_exe().and_then(fs::metadata).ok();
     let built = exe.and_then(|m| m.modified().ok()).map(|t| format!("{t:?}")).unwrap_or_default();
@@ -116,14 +125,17 @@ pub fn shader_key(models: &str) -> String {
     key
 }
 
+#[cfg(windows)]
 const RUN_KEY: windows::core::PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
+#[cfg(windows)]
 pub fn autostart() -> bool {
     unsafe {
         RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, w!("Parlo"), RRF_RT_REG_SZ, None, None, None).is_ok()
     }
 }
 
+#[cfg(windows)]
 pub fn set_autostart(on: bool) {
     unsafe {
         if on {
@@ -145,8 +157,10 @@ pub fn set_autostart(on: bool) {
 }
 
 // The DeepL key lives in Windows Credential Manager, not in settings.json.
+#[cfg(windows)]
 const CRED: windows::core::PCWSTR = w!("Parlo/DeepL");
 
+#[cfg(windows)]
 pub fn deepl_key() -> Option<String> {
     unsafe {
         let mut p = std::ptr::null_mut();
@@ -159,6 +173,7 @@ pub fn deepl_key() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 pub fn set_deepl_key(key: Option<&str>) {
     unsafe {
         let Some(key) = key else {
@@ -177,5 +192,89 @@ pub fn set_deepl_key(key: Option<&str>) {
             ..Default::default()
         };
         let _ = CredWriteW(&cred, 0);
+    }
+}
+
+// ---------------------------------------------------------------- macOS
+
+/// Metal caches compiled shaders per program and drops them on a system update.
+#[cfg(target_os = "macos")]
+pub fn shader_key(models: &str) -> String {
+    let exe = std::env::current_exe().and_then(fs::metadata).ok();
+    let built = exe.and_then(|m| m.modified().ok()).map(|t| format!("{t:?}")).unwrap_or_default();
+    let os = fs::read_to_string("/System/Library/CoreServices/SystemVersion.plist").unwrap_or_default();
+    let build = os.split("<key>ProductBuildVersion</key>").nth(1).and_then(|r| r.split(['>', '<']).nth(2));
+    format!("{built} {models} {}", build.unwrap_or_default())
+}
+
+#[cfg(target_os = "macos")]
+const AGENT: &str = "app.parlo";
+
+#[cfg(target_os = "macos")]
+fn agent_plist() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+        .join(format!("Library/LaunchAgents/{AGENT}.plist"))
+}
+
+/// Starting at sign-in is a launch agent that opens Parlo.app.
+#[cfg(target_os = "macos")]
+pub fn autostart() -> bool {
+    agent_plist().exists()
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_autostart(on: bool) {
+    let path = agent_plist();
+    if !on {
+        let _ = fs::remove_file(path);
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    // Open the app bundle when there is one, so macOS treats it as the app.
+    let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    let args = match app {
+        Some(app) => format!("<string>/usr/bin/open</string><string>{}</string>", xml(&app.to_string_lossy())),
+        None => format!("<string>{}</string>", xml(&exe.to_string_lossy())),
+    };
+    let plist = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>{AGENT}</string>
+  <key>ProgramArguments</key><array>{args}</array>
+  <key>RunAtLoad</key><true/>
+  <key>LimitLoadToSessionType</key><string>Aqua</string>
+</dict>
+</plist>
+"#
+    );
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let _ = fs::write(path, plist);
+}
+
+#[cfg(target_os = "macos")]
+fn xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+// The DeepL key lives in the login keychain, not in settings.json.
+#[cfg(target_os = "macos")]
+const SERVICE: &str = "Parlo/DeepL";
+
+#[cfg(target_os = "macos")]
+pub fn deepl_key() -> Option<String> {
+    let bytes = security_framework::passwords::get_generic_password(SERVICE, "Parlo").ok()?;
+    String::from_utf8(bytes).ok().filter(|k| !k.is_empty())
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_deepl_key(key: Option<&str>) {
+    use security_framework::passwords::{delete_generic_password, set_generic_password};
+    match key {
+        Some(k) => drop(set_generic_password(SERVICE, "Parlo", k.as_bytes())),
+        None => drop(delete_generic_password(SERVICE, "Parlo")),
     }
 }

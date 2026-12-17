@@ -6,7 +6,6 @@ use crate::{
 };
 use std::{
     io::{BufReader, BufWriter},
-    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
     sync::{
@@ -20,11 +19,12 @@ use std::{
 /// Keeps workers alive however long they sit idle.
 pub static KEEP: AtomicBool = AtomicBool::new(false);
 const IDLE: Duration = Duration::from_secs(if cfg!(feature = "loopback") { 5 } else { 20 * 60 });
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn agent(timeout: Option<Duration>) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
-    // Windows' own TLS and certificates.
+    // The system's own TLS and certificates.
     let tls = TlsConfig::builder()
         .provider(TlsProvider::NativeTls)
         .root_certs(RootCerts::PlatformVerifier)
@@ -48,15 +48,16 @@ impl Worker {
     fn spawn(kind: &str, model: &Path) -> Result<Self, String> {
         let fail = |e: std::io::Error| format!("Couldn't start the {kind} engine: {e}");
         let exe = std::env::current_exe().map_err(fail)?;
-        let mut child = Command::new(exe)
+        let mut command = Command::new(exe);
+        command
             .args(["--worker", kind])
             .arg(model)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map_err(fail)?;
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
+        let mut child = command.spawn().map_err(fail)?;
         Ok(Self {
             input: BufWriter::with_capacity(1 << 16, child.stdin.take().unwrap()),
             output: BufReader::new(child.stdout.take().unwrap()),
