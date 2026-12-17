@@ -26,7 +26,7 @@ pub struct Config {
     /// Last target picked for each source language.
     pub targets: HashMap<String, String>,
     pub remove_fillers: bool,
-    /// Press Ctrl+V once the dictated text is in the clipboard.
+    /// Press Ctrl+V (Cmd+V on macOS) once the dictated text is in the clipboard.
     pub auto_paste: bool,
     /// Load both models at sign-in and never let them go.
     pub keep_loaded: bool,
