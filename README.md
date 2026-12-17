@@ -3,6 +3,7 @@
 A small Windows tray app with two shortcuts:
 
 - **Mic key** (Win+Ctrl+.): press to start dictating, press again to stop. The text lands in the clipboard.
+  Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
 - **Ctrl+C+C**: translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
 Speech and translation run on this PC's GPU. DeepL is available as an option with your own API key.

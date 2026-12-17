@@ -382,7 +382,7 @@ impl Render for Settings {
                     ))
                     .child(card(t).child(shortcut))
                     .child(card(t).children(models(Kind::Speech)))
-                    .child(card(t).p_3().child(switch(
+                    .child(card(t).p_3().gap_4().child(switch(
                         t,
                         "fillers",
                         p.cfg.remove_fillers,
@@ -391,6 +391,18 @@ impl Render for Settings {
                         |cx| {
                             let p = cx.global_mut::<Parlo>();
                             p.cfg.remove_fillers = !p.cfg.remove_fillers;
+                            p.cfg.save();
+                        },
+                    ))
+                    .child(switch(
+                        t,
+                        "auto-paste",
+                        p.cfg.auto_paste,
+                        "Paste automatically",
+                        "Pastes the text where you’re typing. It stays in your clipboard too.",
+                        |cx| {
+                            let p = cx.global_mut::<Parlo>();
+                            p.cfg.auto_paste = !p.cfg.auto_paste;
                             p.cfg.save();
                         },
                     )))

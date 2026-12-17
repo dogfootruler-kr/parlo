@@ -5,7 +5,7 @@ use std::sync::{
     Mutex,
     atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering::Relaxed},
 };
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::*,
@@ -193,6 +193,43 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LR
 
 fn down(vk: VIRTUAL_KEY) -> bool {
     unsafe { GetAsyncKeyState(vk.0 as i32) < 0 }
+}
+
+/// The window being worked in, as a plain number so it can cross threads.
+pub fn foreground() -> isize {
+    unsafe { GetForegroundWindow().0 as isize }
+}
+
+/// Presses Ctrl+V in `window`. Does nothing if the user has moved to another window
+/// since, or keeps a modifier held: the text is still in the clipboard.
+pub fn paste(window: isize) {
+    // The text can be ready before the shortcut is released, and a held Win key
+    // would turn Ctrl+V into something else.
+    let held = || [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(down);
+    let start = Instant::now();
+    while held() {
+        if start.elapsed() > Duration::from_secs(2) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    if foreground() != window || CAPTURING.load(Relaxed) {
+        return;
+    }
+    let key = |vk, flags| INPUT {
+        r#type: INPUT_KEYBOARD,
+        Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } },
+    };
+    let press = KEYBD_EVENT_FLAGS(0);
+    let keys = [
+        key(VK_CONTROL, press),
+        key(VK_V, press),
+        key(VK_V, KEYEVENTF_KEYUP),
+        key(VK_CONTROL, KEYEVENTF_KEYUP),
+    ];
+    unsafe {
+        SendInput(&keys, size_of::<INPUT>() as i32);
+    }
 }
 
 /// Runs for every keystroke on the PC, so it only compares a few numbers and never

@@ -23,6 +23,8 @@ pub struct Config {
     /// Last target picked for each source language.
     pub targets: HashMap<String, String>,
     pub remove_fillers: bool,
+    /// Press Ctrl+V once the dictated text is in the clipboard.
+    pub auto_paste: bool,
     /// Load both models at sign-in and never let them go.
     pub keep_loaded: bool,
     pub first_run_done: bool,
@@ -38,6 +40,7 @@ impl Default for Config {
             languages: ["en", "fr", "ko"].map(String::from).to_vec(),
             targets: HashMap::new(),
             remove_fillers: true,
+            auto_paste: false,
             keep_loaded: false,
             first_run_done: false,
         }

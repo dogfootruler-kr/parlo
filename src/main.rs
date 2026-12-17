@@ -319,11 +319,12 @@ fn toggle_dictation(cx: &mut App) {
         let _ = SPEECH.send(Speech::Warm(model.path()));
         return show_pill(Pill::Recording(Instant::now()), cx);
     };
+    let paste_into = p.cfg.auto_paste.then(input::foreground);
     let _ = SPEECH.send(Speech::Run {
         model: model.path(),
         audio: Box::new(move || recorder.finish()),
         clean: p.cfg.remove_fillers,
-        done: Box::new(|result| {
+        done: Box::new(move |result| {
             let result = result.and_then(|t| {
                 if t.is_empty() || clip::write(&t) {
                     Ok(t)
@@ -331,7 +332,11 @@ fn toggle_dictation(cx: &mut App) {
                     Err("Another app is blocking the clipboard".into())
                 }
             });
+            let copied = result.as_ref().is_ok_and(|t| !t.is_empty());
             send(Event::Transcript(result));
+            if copied && let Some(window) = paste_into {
+                input::paste(window);
+            }
         }),
     });
     show_pill(Pill::Working, cx);
