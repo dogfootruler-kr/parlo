@@ -6,6 +6,9 @@ A small tray app for Windows and macOS (Apple silicon) with two shortcuts:
   Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
 - **Ctrl+C+C** (on a Mac ⌘C+C): translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
+On Windows it can also put Bing's image of the day on the desktop and lock screen: turn on "Daily wallpaper"
+in Settings. This is off by default.
+
 Speech and translation run on this computer's GPU. DeepL is available as an option with your own API key.
 
 ## Install or update
@@ -52,6 +55,7 @@ To uninstall: quit Parlo, turn off "Start when I sign in", then delete `%LOCALAP
 | `src/engine.rs` | Starts, feeds and stops the engine processes; DeepL client |
 | `src/worker.rs` | Runs inside those processes: transcribe.cpp and llama.cpp |
 | `src/models.rs` | Model list and downloader |
+| `src/wallpaper.rs` | Windows only. Bing image of the day: checks at start and every hour, applies new ones |
 | `src/ui/` | GPUI windows: recording pill, translation popup, settings |
 
 The resident process holds no model, which is what keeps sign-in quick. Each engine runs in its own
@@ -91,6 +95,7 @@ beside it. `say -o clip.wav --data-format=LEI16@16000 "some text"` makes a test 
 cargo test --release
 parlo --transcribe clip.wav | cat      # 16 kHz mono WAV
 parlo --translate fr "some text" | cat
+parlo --wallpaper | cat                # Windows: applies today's Bing image once
 parlo --microphone 5 | cat             # records 5 s, reports the level and the text
 ```
 

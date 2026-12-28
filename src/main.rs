@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Parlo: press the mic key to dictate into the clipboard, press Ctrl+C+C to translate
-//! the selection. See README.md for how the pieces fit together.
+//! the selection. On Windows it can also set a daily wallpaper. See README.md for how the pieces fit together.
 
 #[cfg_attr(windows, path = "audio_windows.rs")]
 #[cfg_attr(target_os = "macos", path = "audio_macos.rs")]
@@ -16,6 +16,8 @@ mod input;
 mod lang;
 mod models;
 mod ui;
+#[cfg(windows)]
+mod wallpaper;
 mod worker;
 
 use audio::Recorder;
@@ -32,6 +34,8 @@ use std::{
     },
     time::{Duration, Instant},
 };
+#[cfg(windows)]
+use wallpaper::{Job, WALLPAPER};
 
 pub enum Event {
     Ready(Instant),
@@ -46,6 +50,8 @@ pub enum Event {
     Translation(u64, Mt),
     DownloadProgress(&'static str, u64),
     DownloadDone(&'static str, Result<bool, String>),
+    #[cfg(windows)]
+    WallpaperFailed(String),
 }
 
 static EVENTS: OnceLock<mpsc::UnboundedSender<Event>> = OnceLock::new();
@@ -108,6 +114,8 @@ fn main() {
         ["--transcribe", wav] => return cli(|| cli_transcribe(wav)),
         ["--translate", to, text] => return cli(|| cli_translate(to, text)),
         #[cfg(windows)]
+        ["--wallpaper"] => return cli(|| wallpaper::update(true)),
+        #[cfg(windows)]
         ["--quit"] => return tell_running(windows::Win32::UI::WindowsAndMessaging::WM_CLOSE),
         #[cfg(not(windows))]
         ["--quit"] => return tell_running("quit"),
@@ -161,6 +169,10 @@ fn main() {
         }
         apply_keep_loaded(cx);
         prime_shaders(cx);
+        #[cfg(windows)]
+        if cx.global::<Parlo>().cfg.daily_wallpaper {
+            let _ = WALLPAPER.send(Job::Start);
+        }
         if first_run || no_model {
             ui::settings::open(cx);
         }
@@ -252,6 +264,8 @@ fn handle(e: Event, cx: &mut App) {
                 Err(e) => p.notice = Some(e),
             }
         }
+        #[cfg(windows)]
+        Event::WallpaperFailed(e) => cx.global_mut::<Parlo>().notice = Some(e),
     }
 }
 
@@ -559,6 +573,7 @@ fn log_startup(shortcuts: Duration, ui: Duration) {
 }
 
 // ---------------------------------------------------------------- command line
+// `parlo --wallpaper` applies today's image once (Windows only).
 // `parlo --transcribe file.wav` and `parlo --translate fr "text"` run the same engines
 // without the UI, for scripts and for testing. Pipe the output: it's a windowed app.
 

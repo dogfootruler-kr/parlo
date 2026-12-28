@@ -279,6 +279,31 @@ fn deepl_row(t: Theme, p: &Parlo) -> Stateful<Div> {
         })
 }
 
+#[cfg(windows)]
+fn wallpaper_card(t: Theme, p: &Parlo) -> Option<Div> {
+    use crate::wallpaper::{Job, WALLPAPER};
+    Some(card(t).p_3().child(switch(
+        t,
+        "wallpaper",
+        p.cfg.daily_wallpaper,
+        "Daily wallpaper",
+        "Puts Bing’s image of the day on your desktop and lock screen.",
+        |cx| {
+            let p = cx.global_mut::<Parlo>();
+            p.cfg.daily_wallpaper = !p.cfg.daily_wallpaper;
+            p.cfg.save();
+            p.notice = None;
+            let job = if p.cfg.daily_wallpaper { Job::TurnOn } else { Job::Stop };
+            let _ = WALLPAPER.send(job);
+        },
+    )))
+}
+
+#[cfg(not(windows))]
+fn wallpaper_card(_: Theme, _: &Parlo) -> Option<Div> {
+    None
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(window);
@@ -434,6 +459,7 @@ impl Render for Settings {
                             .child(div().flex().flex_wrap().gap_2().children(languages)),
                     )
                     .child(div().h_2())
+                    .children(wallpaper_card(t, p))
                     .child(card(t).p_3().gap_4().child(switch(
                         t,
                         "autostart",
