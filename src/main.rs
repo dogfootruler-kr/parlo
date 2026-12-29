@@ -16,6 +16,7 @@ mod input;
 mod lang;
 mod models;
 mod ui;
+mod update;
 #[cfg(windows)]
 mod wallpaper;
 mod worker;
@@ -40,6 +41,7 @@ use wallpaper::{Job, WALLPAPER};
 pub enum Event {
     Ready(Instant),
     MicKey,
+    CancelDictation,
     Translate(String),
     Settings,
     Quit,
@@ -50,6 +52,7 @@ pub enum Event {
     Translation(u64, Mt),
     DownloadProgress(&'static str, u64),
     DownloadDone(&'static str, Result<bool, String>),
+    UpdateChecked(Result<Option<String>, String>),
     #[cfg(windows)]
     WallpaperFailed(String),
 }
@@ -68,6 +71,7 @@ pub enum Pill {
     Recording(Instant),
     Working,
     Done(String),
+    Update(String),
     Problem(String),
 }
 
@@ -102,6 +106,8 @@ pub struct Parlo {
     pub capturing: bool,
     pub autostart: bool,
     pub has_deepl_key: bool,
+    pub update: update::State,
+    last_used: Instant,
 }
 impl Global for Parlo {}
 
@@ -115,10 +121,16 @@ fn main() {
         ["--translate", to, text] => return cli(|| cli_translate(to, text)),
         #[cfg(windows)]
         ["--wallpaper"] => return cli(|| wallpaper::update(true)),
-        #[cfg(windows)]
-        ["--quit"] => return tell_running(windows::Win32::UI::WindowsAndMessaging::WM_CLOSE),
-        #[cfg(not(windows))]
-        ["--quit"] => return tell_running("quit"),
+        ["--update"] => return cli(cli_update),
+        ["--quit"] => return quit_running(),
+        // Started by the version this one replaces, which is about to exit.
+        ["--updated"] => {
+            let start = Instant::now();
+            while already_running() && start.elapsed() < Duration::from_secs(15) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            return run(launched);
+        }
         _ => {}
     }
     if already_running() {
@@ -127,7 +139,11 @@ fn main() {
         #[cfg(not(windows))]
         return tell_running("show");
     }
+    run(launched);
+}
 
+fn run(launched: Instant) {
+    update::cleanup();
     let (tx, mut rx) = mpsc::unbounded();
     let _ = EVENTS.set(tx);
     let cfg = Config::load();
@@ -161,6 +177,8 @@ fn main() {
             capturing: false,
             autostart: config::autostart(),
             has_deepl_key: config::deepl_key().is_some(),
+            update: update::State::Idle,
+            last_used: Instant::now(),
         });
         if first_run {
             let p = cx.global_mut::<Parlo>();
@@ -169,6 +187,7 @@ fn main() {
         }
         apply_keep_loaded(cx);
         prime_shaders(cx);
+        keep_updated(cx);
         #[cfg(windows)]
         if cx.global::<Parlo>().cfg.daily_wallpaper {
             let _ = WALLPAPER.send(Job::Start);
@@ -193,6 +212,12 @@ fn handle(e: Event, cx: &mut App) {
     match e {
         Event::Ready(_) => {}
         Event::MicKey => toggle_dictation(cx),
+        Event::CancelDictation => {
+            // The mic key may have ended the recording just before Esc.
+            if cx.global::<Parlo>().recorder.is_some() {
+                cancel_dictation(cx);
+            }
+        }
         Event::Translate(text) => translate(text, cx),
         Event::Settings => ui::settings::open(cx),
         Event::Quit => cx.quit(),
@@ -264,6 +289,7 @@ fn handle(e: Event, cx: &mut App) {
                 Err(e) => p.notice = Some(e),
             }
         }
+        Event::UpdateChecked(result) => update_checked(result, cx),
         #[cfg(windows)]
         Event::WallpaperFailed(e) => cx.global_mut::<Parlo>().notice = Some(e),
     }
@@ -341,10 +367,96 @@ pub fn start_download(m: &'static Model, cx: &mut App) {
     models::download(m, cancel);
 }
 
+// ---------------------------------------------------------------- updates
+
+const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
+/// As long as the engines are kept, so a restart never costs a loaded model.
+const QUIET: Duration = Duration::from_secs(20 * 60);
+
+/// Looks for a new version shortly after starting and then every few hours. On Windows
+/// it is installed once Parlo hasn't been used for a while. On macOS an update loses the
+/// Accessibility permission, so it waits for a click in Settings.
+fn keep_updated(cx: &mut App) {
+    if update::installed().is_none() {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let mut checked: Option<Instant> = None;
+        loop {
+            cx.background_executor().timer(Duration::from_secs(60)).await;
+            cx.update(|cx| {
+                let p = cx.global::<Parlo>();
+                if !p.cfg.auto_update {
+                    return;
+                }
+                if matches!(p.update, update::State::Ready(_)) {
+                    if cfg!(windows) && is_quiet(cx) {
+                        install_update(cx);
+                    }
+                } else if checked.is_none_or(|c| c.elapsed() > CHECK_EVERY) {
+                    checked = Some(Instant::now());
+                    check_for_update(cx);
+                }
+            });
+        }
+    })
+    .detach();
+}
+
+fn is_quiet(cx: &mut App) -> bool {
+    let p = cx.global::<Parlo>();
+    p.recorder.is_none()
+        && matches!(p.pill, Pill::Hidden)
+        && p.popup.is_none()
+        && p.downloads.is_empty()
+        && p.last_used.elapsed() > QUIET
+        && !settings_open(cx)
+}
+
+fn settings_open(cx: &mut App) -> bool {
+    cx.global::<Parlo>().settings.is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok())
+}
+
+pub fn check_for_update(cx: &mut App) {
+    let p = cx.global_mut::<Parlo>();
+    if !matches!(p.update, update::State::Busy) {
+        p.update = update::State::Busy;
+        update::check();
+    }
+}
+
+fn update_checked(result: Result<Option<String>, String>, cx: &mut App) {
+    let p = cx.global_mut::<Parlo>();
+    p.update = match result {
+        Ok(Some(version)) => update::State::Ready(version),
+        Ok(None) => update::State::Current,
+        Err(e) => update::State::Failed(e),
+    };
+    if cfg!(target_os = "macos")
+        && let update::State::Ready(version) = &p.update
+        && matches!(p.pill, Pill::Hidden)
+    {
+        let text = format!("Parlo {version} is ready to install in Settings");
+        if !settings_open(cx) {
+            show_pill(Pill::Update(text), cx);
+        }
+    }
+}
+
+pub fn install_update(cx: &mut App) {
+    let p = cx.global_mut::<Parlo>();
+    let update::State::Ready(version) = &p.update else { return };
+    match update::install(version).and_then(|_| update::relaunch()) {
+        Ok(()) => quit_running(),
+        Err(e) => p.update = update::State::Failed(e),
+    }
+}
+
 // ---------------------------------------------------------------- dictation
 
 fn toggle_dictation(cx: &mut App) {
     let p = cx.global_mut::<Parlo>();
+    p.last_used = Instant::now();
     let model = models::get(&p.cfg.speech_model).filter(|m| m.installed());
     let Some(model) = model else {
         p.notice = Some("Download a speech model to start dictating.".into());
@@ -389,10 +501,11 @@ fn show_pill(pill: Pill, cx: &mut App) {
     let was_hidden = matches!(p.pill, Pill::Hidden);
     let linger = match pill {
         Pill::Done(_) => Some(1600),
-        Pill::Problem(_) => Some(3500),
+        Pill::Update(_) | Pill::Problem(_) => Some(3500),
         _ => None,
     };
     let visible = !matches!(pill, Pill::Hidden);
+    input::esc_cancels(matches!(pill, Pill::Recording(_)));
     p.pill = pill;
     p.pill_shown += 1;
     let shown = p.pill_shown;
@@ -418,6 +531,7 @@ pub const DEEPL: &str = "deepl";
 
 fn translate(text: String, cx: &mut App) {
     let p = cx.global_mut::<Parlo>();
+    p.last_used = Instant::now();
     let ready = match p.cfg.translate_model.as_str() {
         DEEPL => p.has_deepl_key,
         id => models::get(id).is_some_and(Model::installed),
@@ -494,7 +608,7 @@ pub fn close_popup(copy: bool, cx: &mut App) {
     }
     // Give the keyboard back to the app the text came from.
     #[cfg(target_os = "macos")]
-    if !cx.global::<Parlo>().settings.is_some_and(|h| h.update(cx, |_, _, _| ()).is_ok()) {
+    if !settings_open(cx) {
         cx.hide();
     }
 }
@@ -509,8 +623,12 @@ fn already_running() -> bool {
     };
     unsafe {
         // The handle is left open on purpose: it marks this instance until exit.
-        let _ = CreateMutexW(None, false, w!("Local\\ParloSingleInstance"));
-        GetLastError() == ERROR_ALREADY_EXISTS
+        let mutex = CreateMutexW(None, false, w!("Local\\ParloSingleInstance"));
+        let taken = GetLastError() == ERROR_ALREADY_EXISTS;
+        if taken && let Ok(m) = mutex {
+            let _ = CloseHandle(m); // or it would outlive the copy that owns it
+        }
+        taken
     }
 }
 
@@ -562,6 +680,14 @@ fn tell_running(msg: &str) {
     }
 }
 
+/// Ends the running copy, which may be this one, and takes its tray icon away.
+fn quit_running() {
+    #[cfg(windows)]
+    tell_running(windows::Win32::UI::WindowsAndMessaging::WM_CLOSE);
+    #[cfg(not(windows))]
+    tell_running("quit");
+}
+
 /// Keeps the last launch time, so slow starts can be noticed.
 fn log_startup(shortcuts: Duration, ui: Duration) {
     let line = format!(
@@ -573,6 +699,7 @@ fn log_startup(shortcuts: Duration, ui: Duration) {
 }
 
 // ---------------------------------------------------------------- command line
+// `parlo --update` installs the latest release without restarting a running copy.
 // `parlo --wallpaper` applies today's image once (Windows only).
 // `parlo --transcribe file.wav` and `parlo --translate fr "text"` run the same engines
 // without the UI, for scripts and for testing. Pipe the output: it's a windowed app.
@@ -582,6 +709,17 @@ fn cli(f: impl FnOnce() -> Result<(), String>) {
         eprintln!("{e}");
         std::process::exit(1);
     }
+}
+
+fn cli_update() -> Result<(), String> {
+    match update::prepare()? {
+        Some(version) => {
+            update::install(&version)?;
+            println!("Updated from {} to {version}. Restart Parlo to use it.", update::VERSION);
+        }
+        None => println!("Parlo {} is up to date", update::VERSION),
+    }
+    Ok(())
 }
 
 /// `parlo --microphone 5`: records, then reports the level and what was heard.

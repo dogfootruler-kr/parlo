@@ -16,6 +16,9 @@ const DOUBLE_MS: u64 = 500;
 static HOTKEY: Mutex<Option<Hotkey>> = Mutex::new(None);
 static BOUND: AtomicBool = AtomicBool::new(true);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
+/// Esc cancels a dictation instead of reaching the app being typed in.
+static ESC_CANCELS: AtomicBool = AtomicBool::new(false);
+static ESC_HELD: AtomicBool = AtomicBool::new(false);
 static LAST_C: AtomicU64 = AtomicU64::new(0);
 static SEQ_BEFORE: AtomicU32 = AtomicU32::new(0);
 static TAP: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
@@ -148,6 +151,11 @@ pub fn capture(on: bool) {
     CAPTURING.store(on, Relaxed);
 }
 
+/// While on, Esc on its own is reported as `CancelDictation`.
+pub fn esc_cancels(on: bool) {
+    ESC_CANCELS.store(on, Relaxed);
+}
+
 /// Runs for every keystroke, so it only compares a few numbers and never stores or
 /// forwards what was typed. Returning null swallows the event.
 extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, _: *mut c_void) -> Ref {
@@ -182,6 +190,9 @@ extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, _: *mut c_void) -> Re
         }
         return std::ptr::null();
     }
+    if code == KEY_ESCAPE && esc(kind == KEY_DOWN, m) {
+        return std::ptr::null();
+    }
     if kind == KEY_DOWN {
         if code == KEY_C && m == 8 {
             if !repeat {
@@ -192,6 +203,23 @@ extern "C" fn callback(_proxy: Ref, kind: u32, event: Ref, _: *mut c_void) -> Re
         }
     }
     event
+}
+
+/// Returns true when Esc was used up. That includes its repeats and its release, so
+/// holding it a little long doesn't also close something in the app underneath.
+fn esc(pressed: bool, mods: u32) -> bool {
+    if !pressed {
+        return ESC_HELD.swap(false, Relaxed);
+    }
+    if ESC_HELD.load(Relaxed) {
+        return true;
+    }
+    if mods != 0 || !ESC_CANCELS.swap(false, Relaxed) {
+        return false;
+    }
+    ESC_HELD.store(true, Relaxed);
+    send(Event::CancelDictation);
+    true
 }
 
 fn c_pressed(now: u64) {

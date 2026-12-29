@@ -2,7 +2,7 @@
 
 A small tray app for Windows and macOS (Apple silicon) with two shortcuts:
 
-- **Mic key** (Win+Ctrl+., on a Mac ⌘⌃.): press to start dictating, press again to stop. The text lands in the clipboard.
+- **Mic key** (Win+Ctrl+., on a Mac ⌘⌃.): press to start dictating, press again to stop, or Esc to cancel. The text lands in the clipboard.
   Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
 - **Ctrl+C+C** (on a Mac ⌘C+C): translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
@@ -11,7 +11,21 @@ in Settings. This is off by default.
 
 Speech and translation run on this computer's GPU. DeepL is available as an option with your own API key.
 
-## Install or update
+## Install
+
+Parlo updates itself from [the latest release](https://github.com/dogfootruler-kr/parlo/releases/latest).
+It asks GitHub for a new version a minute after starting and every 6 hours. On Windows it installs one
+once Parlo has been idle for 20 minutes. On macOS it tells you, and you install it from Settings, because
+macOS asks for the Accessibility permission again after each update. "Update automatically" in Settings
+turns the checks off.
+
+**Windows:** unpack `parlo-windows-x64.zip` into `%LOCALAPPDATA%\Programs\Parlo` and start `parlo.exe`.
+It isn't signed, so SmartScreen may ask first.
+
+**macOS:** unpack `parlo-macos-arm64.tar.gz`, move `Parlo.app` to Applications, then run
+`xattr -dr com.apple.quarantine /Applications/Parlo.app`, since it isn't notarized.
+
+## Build and install from source
 
 ### macOS
 
@@ -55,6 +69,7 @@ To uninstall: quit Parlo, turn off "Start when I sign in", then delete `%LOCALAP
 | `src/engine.rs` | Starts, feeds and stops the engine processes; DeepL client |
 | `src/worker.rs` | Runs inside those processes: transcribe.cpp and llama.cpp |
 | `src/models.rs` | Model list and downloader |
+| `src/update.rs` | Finds, downloads and installs new releases |
 | `src/wallpaper.rs` | Windows only. Bing image of the day: checks at start and every hour, applies new ones |
 | `src/ui/` | GPUI windows: recording pill, translation popup, settings |
 
@@ -86,6 +101,15 @@ Korean is character error rate, French and English are word error rate.
 For translation, Hy-MT3 7B beat the 1.8B in all five directions tested (chrF, 60 sentences each) and
 got tone and everyday words right where the 1.8B slipped.
 
+## Releasing
+
+Change `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, commit both and push to main.
+When a version has no release yet, `.github/workflows/release.yml` tests and packages it on Windows and
+macOS, then publishes it with a `v` tag. Installed copies pick it up from there. If either build fails,
+nothing is published.
+
+`./install.ps1 -Package` and `./install.sh --package` make the same archives locally.
+
 ## Testing
 
 On macOS, run the same commands with `target/release/parlo` after `./install.sh` has put the engines
@@ -95,6 +119,7 @@ beside it. `say -o clip.wav --data-format=LEI16@16000 "some text"` makes a test 
 cargo test --release
 parlo --transcribe clip.wav | cat      # 16 kHz mono WAV
 parlo --translate fr "some text" | cat
+parlo --update | cat                   # installs the latest release over this copy
 parlo --wallpaper | cat                # Windows: applies today's Bing image once
 parlo --microphone 5 | cat             # records 5 s, reports the level and the text
 ```

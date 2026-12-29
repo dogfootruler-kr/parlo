@@ -27,6 +27,9 @@ static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 static HOTKEY: Mutex<Option<Hotkey>> = Mutex::new(None);
 static CAPTURING: AtomicBool = AtomicBool::new(false);
+/// Esc cancels a dictation instead of reaching the app being typed in.
+static ESC_CANCELS: AtomicBool = AtomicBool::new(false);
+static ESC_HELD: AtomicBool = AtomicBool::new(false);
 static C_DOWN: AtomicBool = AtomicBool::new(false);
 static LAST_C: AtomicU64 = AtomicU64::new(0);
 static SEQ_BEFORE: AtomicU32 = AtomicU32::new(0);
@@ -46,6 +49,11 @@ pub fn capture(on: bool) {
     CAPTURING.store(on, Relaxed);
     // Release the current shortcut, or pressing it again could never be captured.
     post(WM_REBIND, !on as usize);
+}
+
+/// While on, Esc on its own is reported as `CancelDictation`.
+pub fn esc_cancels(on: bool) {
+    ESC_CANCELS.store(on, Relaxed);
 }
 
 fn post(msg: u32, w: usize) {
@@ -244,6 +252,8 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                 if pressed && captured(vk) {
                     return LRESULT(1);
                 }
+            } else if vk == VK_ESCAPE && esc(pressed) {
+                return LRESULT(1);
             } else if vk == VK_C {
                 // swap() skips auto-repeat, so holding Ctrl+C doesn't count as two.
                 if !pressed {
@@ -257,6 +267,25 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         }
         CallNextHookEx(None, code, w, l)
     }
+}
+
+/// Returns true when Esc was used up. That includes its repeats and its release, so
+/// holding it a little long doesn't also close something in the app underneath.
+fn esc(pressed: bool) -> bool {
+    if !pressed {
+        return ESC_HELD.swap(false, Relaxed);
+    }
+    if ESC_HELD.load(Relaxed) {
+        return true;
+    }
+    // Ctrl+Shift+Esc and the like keep their meaning.
+    let modified = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(down);
+    if modified || !ESC_CANCELS.swap(false, Relaxed) {
+        return false;
+    }
+    ESC_HELD.store(true, Relaxed);
+    send(Event::CancelDictation);
+    true
 }
 
 fn c_pressed(now: u64) {

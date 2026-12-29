@@ -32,6 +32,8 @@ pub struct Config {
     pub keep_loaded: bool,
     /// Bing's image of the day on the desktop and lock screen. Windows only.
     pub daily_wallpaper: bool,
+    /// Look for new versions. Windows installs them by itself, macOS asks first.
+    pub auto_update: bool,
     pub first_run_done: bool,
 }
 
@@ -48,6 +50,7 @@ impl Default for Config {
             auto_paste: false,
             keep_loaded: false,
             daily_wallpaper: false,
+            auto_update: true,
             first_run_done: false,
         }
     }
