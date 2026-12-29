@@ -28,6 +28,8 @@ pub struct Config {
     pub remove_fillers: bool,
     /// Press Ctrl+V (Cmd+V on macOS) once the dictated text is in the clipboard.
     pub auto_paste: bool,
+    /// After pasting, leave the text in the clipboard rather than putting back what was there.
+    pub keep_in_clipboard: bool,
     /// Load both models at sign-in and never let them go.
     pub keep_loaded: bool,
     /// Bing's image of the day on the desktop and lock screen.
@@ -48,6 +50,7 @@ impl Default for Config {
             targets: HashMap::new(),
             remove_fillers: true,
             auto_paste: false,
+            keep_in_clipboard: true,
             keep_loaded: false,
             daily_wallpaper: false,
             auto_update: true,

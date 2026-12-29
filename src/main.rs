@@ -48,6 +48,7 @@ pub enum Event {
     HotkeyBound(bool),
     HotkeyCaptured(Option<Hotkey>),
     RecordError(String),
+    /// What to show in the pill once a dictation is through.
     Transcript(Result<String, String>),
     Translation(u64, Mt),
     DownloadProgress(&'static str, u64),
@@ -242,8 +243,7 @@ fn handle(e: Event, cx: &mut App) {
             // A new recording may already be running; don't cover its meter.
             if cx.global::<Parlo>().recorder.is_none() {
                 let pill = match result {
-                    Ok(t) if t.is_empty() => Pill::Problem("Didn't catch any speech".into()),
-                    Ok(t) => Pill::Done(t),
+                    Ok(message) => Pill::Done(message),
                     Err(e) => Pill::Problem(e),
                 };
                 show_pill(pill, cx);
@@ -454,6 +454,10 @@ pub fn install_update(cx: &mut App) {
 
 // ---------------------------------------------------------------- dictation
 
+/// How long an app gets to read the clipboard after Ctrl+V. Too short, and a slow one
+/// pastes what was in there before.
+const PASTE_TIME: Duration = Duration::from_millis(800);
+
 fn toggle_dictation(cx: &mut App) {
     let p = cx.global_mut::<Parlo>();
     p.last_used = Instant::now();
@@ -482,23 +486,37 @@ fn toggle_dictation(cx: &mut App) {
         return show_pill(Pill::Recording(Instant::now()), cx);
     };
     let paste_into = p.cfg.auto_paste.then(input::foreground);
+    let keep = p.cfg.keep_in_clipboard;
     let _ = SPEECH.send(Speech::Run {
         model: model.path(),
         audio: Box::new(move || recorder.finish()),
         clean: p.cfg.remove_fillers,
         done: Box::new(move |result| {
-            let result = result.and_then(|t| {
-                if t.is_empty() || clip::write(&t) {
-                    Ok(t)
-                } else {
-                    Err("Another app is blocking the clipboard".into())
-                }
-            });
-            let copied = result.as_ref().is_ok_and(|t| !t.is_empty());
-            send(Event::Transcript(result));
-            if copied && let Some(window) = paste_into {
-                input::paste(window);
+            let text = match result {
+                Ok(t) if t.is_empty() => return send(Event::Transcript(Err("Didn't catch any speech".into()))),
+                Ok(t) => t,
+                Err(e) => return send(Event::Transcript(Err(e))),
+            };
+            let before = if paste_into.is_some() && !keep { clip::save() } else { None };
+            let written = if before.is_some() { clip::write_private(&text) } else { clip::write(&text) };
+            if !written {
+                return send(Event::Transcript(Err("Another app is blocking the clipboard".into())));
             }
+            let copied = Event::Transcript(Ok(format!("Copied: {text}")));
+            let Some(window) = paste_into else { return send(copied) };
+            let Some(before) = before else {
+                send(copied);
+                input::paste(window);
+                return;
+            };
+            // Without a paste the clipboard is the only place the text is, so leave it there.
+            if !input::paste(window) {
+                return send(copied);
+            }
+            send(Event::Transcript(Ok(format!("Pasted: {text}"))));
+            // The app reads the clipboard in its own time, and nothing tells when it has.
+            std::thread::sleep(PASTE_TIME);
+            clip::restore(before, &text);
         }),
     });
     show_pill(Pill::Working, cx);

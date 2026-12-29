@@ -210,19 +210,20 @@ pub fn foreground() -> isize {
 
 /// Presses Ctrl+V in `window`. Does nothing if the user has moved to another window
 /// since, or keeps a modifier held: the text is still in the clipboard.
-pub fn paste(window: isize) {
+/// Returns whether the keys were pressed.
+pub fn paste(window: isize) -> bool {
     // The text can be ready before the shortcut is released, and a held Win key
     // would turn Ctrl+V into something else.
     let held = || [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN].into_iter().any(down);
     let start = Instant::now();
     while held() {
         if start.elapsed() > Duration::from_secs(2) {
-            return;
+            return false;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     if foreground() != window || CAPTURING.load(Relaxed) {
-        return;
+        return false;
     }
     let key = |vk, flags| INPUT {
         r#type: INPUT_KEYBOARD,
@@ -236,7 +237,7 @@ pub fn paste(window: isize) {
         key(VK_CONTROL, KEYEVENTF_KEYUP),
     ];
     unsafe {
-        SendInput(&keys, size_of::<INPUT>() as i32);
+        SendInput(&keys, size_of::<INPUT>() as i32) == keys.len() as u32
     }
 }
 

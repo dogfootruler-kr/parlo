@@ -4,6 +4,7 @@ A small tray app for Windows and macOS (Apple silicon) with two shortcuts:
 
 - **Mic key** (Win+Ctrl+., on a Mac ⌘⌃.): press to start dictating, press again to stop, or Esc to cancel. The text lands in the clipboard.
   Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
+  "Keep the text in the clipboard", which then appears below it, can be turned off to get back what you had copied before.
 - **Ctrl+C+C** (on a Mac ⌘C+C): translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
 It can also put Bing's image of the day on the desktop and lock screen: turn on "Daily wallpaper" in

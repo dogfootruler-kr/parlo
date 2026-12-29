@@ -515,7 +515,11 @@ impl Render for Settings {
                     .child(heading(
                         t,
                         "Dictation",
-                        "Press the mic key, speak, press it again. The text is in your clipboard.",
+                        if p.cfg.auto_paste && !p.cfg.keep_in_clipboard {
+                            "Press the mic key, speak, press it again. The text appears where you’re typing."
+                        } else {
+                            "Press the mic key, speak, press it again. The text is in your clipboard."
+                        },
                     ))
                     .child(card(t).child(shortcut))
                     .child(card(t).children(models(Kind::Speech)))
@@ -536,13 +540,25 @@ impl Render for Settings {
                         "auto-paste",
                         p.cfg.auto_paste,
                         "Paste automatically",
-                        "Pastes the text where you’re typing. It stays in your clipboard too.",
+                        "Pastes the text where you’re typing.",
                         |cx| {
                             let p = cx.global_mut::<Parlo>();
                             p.cfg.auto_paste = !p.cfg.auto_paste;
                             p.cfg.save();
                         },
-                    )))
+                    ))
+                    .children(p.cfg.auto_paste.then(|| switch(
+                        t,
+                        "keep-in-clipboard",
+                        p.cfg.keep_in_clipboard,
+                        "Keep the text in the clipboard",
+                        "Turn off to put back what you had copied before, right after pasting.",
+                        |cx| {
+                            let p = cx.global_mut::<Parlo>();
+                            p.cfg.keep_in_clipboard = !p.cfg.keep_in_clipboard;
+                            p.cfg.save();
+                        },
+                    ))))
                     .child(div().h_2())
                     .child(heading(
                         t,

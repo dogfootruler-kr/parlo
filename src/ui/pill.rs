@@ -115,7 +115,7 @@ impl Render for PillView {
                     )
             }
             Pill::Working => message(MIC, t.accent, "Transcribing…"),
-            Pill::Done(text) => message(CHECK, t.accent, &format!("Copied: {text}")),
+            Pill::Done(text) => message(CHECK, t.accent, text),
             Pill::Update(text) => message(CHECK, t.accent, text),
             Pill::Problem(text) => message(WARN, t.danger, text),
         };

@@ -270,7 +270,8 @@ pub fn foreground() -> isize {
 
 /// Presses Cmd+V in `app`. Does nothing if the user has moved to another app since,
 /// or keeps a modifier held: the text is still in the clipboard.
-pub fn paste(app: isize) {
+/// Returns whether the keys were pressed.
+pub fn paste(app: isize) -> bool {
     const KEY_V: u16 = 9;
     const HID_STATE: u32 = 1;
     // The text can be ready before the shortcut is released, and a held key would
@@ -279,24 +280,25 @@ pub fn paste(app: isize) {
     let start = Instant::now();
     while held() {
         if start.elapsed() > Duration::from_secs(2) {
-            return;
+            return false;
         }
         std::thread::sleep(Duration::from_millis(10));
     }
     if foreground() != app || CAPTURING.load(Relaxed) {
-        return;
+        return false;
     }
     unsafe {
         for down in [true, false] {
             let e = CGEventCreateKeyboardEvent(std::ptr::null(), KEY_V, down);
             if e.is_null() {
-                return;
+                return false;
             }
             CGEventSetFlags(e, FLAG_COMMAND);
             CGEventPost(0, e); // kCGHIDEventTap
             CFRelease(e);
         }
     }
+    true
 }
 
 /// Function keys, and keys this table doesn't know (media keys and the like), can be
