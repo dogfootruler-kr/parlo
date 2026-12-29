@@ -10,11 +10,6 @@ use std::{
     },
     time::Duration,
 };
-use windows::{
-    Storage::StorageFile, System::UserProfile::LockScreen, Win32::UI::WindowsAndMessaging::*,
-    core::HSTRING,
-};
-
 pub enum Job {
     /// Look for a new image now, then every hour.
     Start,
@@ -67,8 +62,14 @@ pub fn update(force: bool) -> Result<(), String> {
         .map_err(offline)?;
     let image = &list["images"][0];
     let unexpected = || "Bing's answer had no image in it".to_string();
-    let url = image["url"].as_str().ok_or_else(unexpected)?;
-    let name = file_name(image["urlbase"].as_str().ok_or_else(unexpected)?).ok_or_else(unexpected)?;
+    let urlbase = image["urlbase"].as_str().ok_or_else(unexpected)?;
+    let name = file_name(urlbase).ok_or_else(unexpected)?;
+    let url = if cfg!(target_os = "macos") {
+        // The usual 1920x1080 looks soft on a Retina screen.
+        format!("{urlbase}_UHD.jpg&w=3840&h=2160&rs=1&c=4")
+    } else {
+        image["url"].as_str().ok_or_else(unexpected)?.to_string()
+    };
 
     let dir = data_dir().join("wallpaper");
     let path = dir.join(name);
@@ -97,13 +98,13 @@ pub fn update(force: bool) -> Result<(), String> {
         let _ = fs::remove_file(&path); // so the next try doesn't take it as applied
         return Err(format!("Couldn't change the wallpaper: {e}"));
     }
-    // Windows keeps its own copy for the lock screen, so only today's file is needed.
+    // Nothing uses the earlier files any more: Windows keeps its own copy for the lock screen.
     for old in fs::read_dir(&dir).into_iter().flatten().flatten() {
         if old.path() != path {
             let _ = fs::remove_file(old.path());
         }
     }
-    set_lock_screen(&path).map_err(|e| format!("Couldn't change the lock screen: {e}"))
+    set_lock_screen(&path)
 }
 
 /// "/th?id=OHR.Name_EN-US123" becomes "OHR.Name_EN-US123.jpg".
@@ -113,7 +114,9 @@ fn file_name(urlbase: &str) -> Option<String> {
     (!id.is_empty() && id.chars().all(safe)).then(|| format!("{id}.jpg"))
 }
 
-fn set_desktop(path: &Path) -> windows::core::Result<()> {
+#[cfg(windows)]
+fn set_desktop(path: &Path) -> Result<(), String> {
+    use windows::{Win32::UI::WindowsAndMessaging::*, core::HSTRING};
     let path = HSTRING::from(path);
     unsafe {
         SystemParametersInfoW(
@@ -123,11 +126,40 @@ fn set_desktop(path: &Path) -> windows::core::Result<()> {
             SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
         )
     }
+    .map_err(|e| e.to_string())
 }
 
-fn set_lock_screen(path: &Path) -> windows::core::Result<()> {
-    let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
-    LockScreen::SetImageFileAsync(&file)?.join()
+/// On every screen.
+#[cfg(target_os = "macos")]
+fn set_desktop(path: &Path) -> Result<(), String> {
+    use objc2_app_kit::{NSScreen, NSWorkspace};
+    use objc2_foundation::{NSDictionary, NSString, NSURL};
+    let path = path.to_str().ok_or("its path isn't valid text")?;
+    dispatch2::run_on_main(|mtm| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(path));
+        let workspace = NSWorkspace::sharedWorkspace();
+        for screen in NSScreen::screens(mtm) {
+            unsafe { workspace.setDesktopImageURL_forScreen_options_error(&url, &screen, &NSDictionary::new()) }
+                .map_err(|e| e.localizedDescription().to_string())?;
+        }
+        Ok(())
+    })
+}
+
+#[cfg(windows)]
+fn set_lock_screen(path: &Path) -> Result<(), String> {
+    use windows::{Storage::StorageFile, System::UserProfile::LockScreen, core::HSTRING};
+    let set = || {
+        let file = StorageFile::GetFileFromPathAsync(&HSTRING::from(path))?.join()?;
+        LockScreen::SetImageFileAsync(&file)?.join()
+    };
+    set().map_err(|e: windows::core::Error| format!("Couldn't change the lock screen: {e}"))
+}
+
+/// macOS shows the desktop picture there by itself.
+#[cfg(target_os = "macos")]
+fn set_lock_screen(_: &Path) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(test)]

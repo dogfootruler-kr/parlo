@@ -30,7 +30,7 @@ pub struct Config {
     pub auto_paste: bool,
     /// Load both models at sign-in and never let them go.
     pub keep_loaded: bool,
-    /// Bing's image of the day on the desktop and lock screen. Windows only.
+    /// Bing's image of the day on the desktop and lock screen.
     pub daily_wallpaper: bool,
     /// Look for new versions. Windows installs them by itself, macOS asks first.
     pub auto_update: bool,

@@ -8,7 +8,13 @@ use crate::{
 use gpui::{AnyElement, Context, Stateful, TitlebarOptions, size};
 use std::sync::atomic::Ordering::Relaxed;
 
-pub struct Settings;
+#[cfg(target_os = "macos")]
+use crate::permissions::{self, Mic, Permissions};
+
+pub struct Settings {
+    #[cfg(target_os = "macos")]
+    permissions: Permissions,
+}
 
 pub fn open(cx: &mut App) {
     if let Some(h) = cx.global::<Parlo>().settings
@@ -42,7 +48,28 @@ pub fn open(cx: &mut App) {
                 }
             })
             .detach();
-            Settings
+            // System Settings doesn't tell when a permission changes.
+            #[cfg(target_os = "macos")]
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                    let now = Permissions::now();
+                    let shown = this.update(cx, |this: &mut Settings, cx| {
+                        if this.permissions != now {
+                            this.permissions = now;
+                            cx.notify();
+                        }
+                    });
+                    if shown.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            Settings {
+                #[cfg(target_os = "macos")]
+                permissions: Permissions::now(),
+            }
         })
     });
     cx.spawn(async move |cx| {
@@ -317,10 +344,9 @@ fn update_card(t: Theme, p: &Parlo) -> Option<Div> {
     Some(card(t).p_3().gap_3().child(auto).child(row))
 }
 
-#[cfg(windows)]
-fn wallpaper_card(t: Theme, p: &Parlo) -> Option<Div> {
+fn wallpaper_card(t: Theme, p: &Parlo) -> Div {
     use crate::wallpaper::{Job, WALLPAPER};
-    Some(card(t).p_3().child(switch(
+    card(t).p_3().child(switch(
         t,
         "wallpaper",
         p.cfg.daily_wallpaper,
@@ -334,12 +360,50 @@ fn wallpaper_card(t: Theme, p: &Parlo) -> Option<Div> {
             let job = if p.cfg.daily_wallpaper { Job::TurnOn } else { Job::Stop };
             let _ = WALLPAPER.send(job);
         },
-    )))
+    ))
 }
 
-#[cfg(not(windows))]
-fn wallpaper_card(_: Theme, _: &Parlo) -> Option<Div> {
-    None
+/// Shown until macOS has granted both permissions.
+#[cfg(target_os = "macos")]
+fn permissions_card(t: Theme, now: Permissions) -> Option<Div> {
+    let row = |id: &'static str, name: &'static str, about: &'static str, action: &'static str, ask: fn()| {
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(name)
+                    .child(div().text_size(px(13.0)).text_color(t.muted).child(about)),
+            )
+            .child(button(t, id, action).on_click(move |_, _, _| ask()))
+    };
+    let accessibility = (!now.accessibility).then(|| {
+        row(
+            "allow-accessibility",
+            "Accessibility",
+            "Lets the shortcuts work in every app, and pastes for you. Turn on Parlo in the list.",
+            "Open System Settings",
+            permissions::open_accessibility,
+        )
+    });
+    let microphone = (now.microphone != Mic::Allowed).then(|| {
+        let action = if now.microphone == Mic::NotAsked { "Allow" } else { "Open System Settings" };
+        row(
+            "allow-microphone",
+            "Microphone",
+            "Only listens while you dictate. The audio stays on this Mac.",
+            action,
+            permissions::ask_microphone,
+        )
+    });
+    if accessibility.is_none() && microphone.is_none() {
+        return None;
+    }
+    let title = div().font_weight(gpui::FontWeight::SEMIBOLD).child("Parlo needs your permission");
+    Some(card(t).border_color(t.danger).p_3().gap_3().child(title).children(accessibility).children(microphone))
 }
 
 impl Render for Settings {
@@ -354,6 +418,10 @@ impl Render for Settings {
                 .map(|(i, m)| model_row(t, p, m, i == 0))
                 .collect::<Vec<_>>()
         };
+        #[cfg(target_os = "macos")]
+        let permissions = permissions_card(t, self.permissions);
+        #[cfg(not(target_os = "macos"))]
+        let permissions: Option<Div> = None;
         let capturing = p.capturing;
         let shortcut = div()
             .flex()
@@ -366,13 +434,17 @@ impl Render for Settings {
                         .text_size(px(13.0))
                         .text_color(if p.hotkey_ok || capturing { t.muted } else { t.danger })
                         .child(if capturing {
-                            "Press the key you want, or Esc to keep the current one"
+                            if cfg!(windows) {
+                                "Press the key you want, or Esc to keep the current one"
+                            } else {
+                                "Hold ⌘, ⌃ or ⌥ and press a key, or press a function key. Esc keeps the current one."
+                            }
                         } else if p.hotkey_ok {
                             "Press once to start, again to stop"
                         } else if cfg!(windows) {
                             "Another app is using this shortcut. Close it or pick a different key."
                         } else {
-                            "Allow Parlo in System Settings › Privacy & Security › Accessibility."
+                            "Works once Parlo has the Accessibility permission"
                         }),
                 ),
             )
@@ -440,6 +512,7 @@ impl Render for Settings {
                             .child(icon(WARN, 15.0, t.danger))
                             .child(div().flex_1().min_w_0().child(n))
                     }))
+                    .children(permissions)
                     .child(heading(
                         t,
                         "Dictation",
@@ -497,7 +570,7 @@ impl Render for Settings {
                             .child(div().flex().flex_wrap().gap_2().children(languages)),
                     )
                     .child(div().h_2())
-                    .children(wallpaper_card(t, p))
+                    .child(wallpaper_card(t, p))
                     .child(card(t).p_3().gap_4().child(switch(
                         t,
                         "autostart",

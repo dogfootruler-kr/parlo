@@ -1,6 +1,6 @@
 #![windows_subsystem = "windows"]
 //! Parlo: press the mic key to dictate into the clipboard, press Ctrl+C+C to translate
-//! the selection. On Windows it can also set a daily wallpaper. See README.md for how the pieces fit together.
+//! the selection. It can also set a daily wallpaper. See README.md for how the pieces fit together.
 
 #[cfg_attr(windows, path = "audio_windows.rs")]
 #[cfg_attr(target_os = "macos", path = "audio_macos.rs")]
@@ -17,7 +17,8 @@ mod lang;
 mod models;
 mod ui;
 mod update;
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+mod permissions;
 mod wallpaper;
 mod worker;
 
@@ -35,7 +36,6 @@ use std::{
     },
     time::{Duration, Instant},
 };
-#[cfg(windows)]
 use wallpaper::{Job, WALLPAPER};
 
 pub enum Event {
@@ -53,7 +53,6 @@ pub enum Event {
     DownloadProgress(&'static str, u64),
     DownloadDone(&'static str, Result<bool, String>),
     UpdateChecked(Result<Option<String>, String>),
-    #[cfg(windows)]
     WallpaperFailed(String),
 }
 
@@ -119,7 +118,6 @@ fn main() {
         ["--microphone", seconds] => return cli(|| cli_microphone(seconds)),
         ["--transcribe", wav] => return cli(|| cli_transcribe(wav)),
         ["--translate", to, text] => return cli(|| cli_translate(to, text)),
-        #[cfg(windows)]
         ["--wallpaper"] => return cli(|| wallpaper::update(true)),
         ["--update"] => return cli(cli_update),
         ["--quit"] => return quit_running(),
@@ -188,11 +186,14 @@ fn run(launched: Instant) {
         apply_keep_loaded(cx);
         prime_shaders(cx);
         keep_updated(cx);
-        #[cfg(windows)]
         if cx.global::<Parlo>().cfg.daily_wallpaper {
             let _ = WALLPAPER.send(Job::Start);
         }
-        if first_run || no_model {
+        #[cfg(target_os = "macos")]
+        let blocked = !permissions::accessibility();
+        #[cfg(not(target_os = "macos"))]
+        let blocked = false;
+        if first_run || no_model || blocked {
             ui::settings::open(cx);
         }
         cx.spawn(async move |cx| {
@@ -290,7 +291,6 @@ fn handle(e: Event, cx: &mut App) {
             }
         }
         Event::UpdateChecked(result) => update_checked(result, cx),
-        #[cfg(windows)]
         Event::WallpaperFailed(e) => cx.global_mut::<Parlo>().notice = Some(e),
     }
 }
@@ -463,6 +463,19 @@ fn toggle_dictation(cx: &mut App) {
         return ui::settings::open(cx);
     };
     let Some(recorder) = p.recorder.take() else {
+        // Without the permission macOS records silence rather than failing.
+        #[cfg(target_os = "macos")]
+        match permissions::microphone() {
+            permissions::Mic::Allowed => {}
+            permissions::Mic::NotAsked => {
+                permissions::ask_microphone();
+                return show_pill(Pill::Problem("Allow the microphone, then try again".into()), cx);
+            }
+            permissions::Mic::Denied => {
+                show_pill(Pill::Problem("Parlo isn’t allowed to use the microphone".into()), cx);
+                return ui::settings::open(cx);
+            }
+        }
         // Record first, then load the model while the user is talking.
         p.recorder = Some(Recorder::start(|e| send(Event::RecordError(e))));
         let _ = SPEECH.send(Speech::Warm(model.path()));
@@ -700,7 +713,7 @@ fn log_startup(shortcuts: Duration, ui: Duration) {
 
 // ---------------------------------------------------------------- command line
 // `parlo --update` installs the latest release without restarting a running copy.
-// `parlo --wallpaper` applies today's image once (Windows only).
+// `parlo --wallpaper` applies today's image once.
 // `parlo --transcribe file.wav` and `parlo --translate fr "text"` run the same engines
 // without the UI, for scripts and for testing. Pipe the output: it's a windowed app.
 

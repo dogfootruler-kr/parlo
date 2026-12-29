@@ -6,8 +6,8 @@ A small tray app for Windows and macOS (Apple silicon) with two shortcuts:
   Turn on "Paste automatically" in Settings to have it pasted where you're typing as well.
 - **Ctrl+C+C** (on a Mac ⌘C+C): translates the selected text in a popup. Enter copies it, Tab switches language, Esc closes.
 
-On Windows it can also put Bing's image of the day on the desktop and lock screen: turn on "Daily wallpaper"
-in Settings. This is off by default.
+It can also put Bing's image of the day on the desktop and lock screen: turn on "Daily wallpaper" in
+Settings. This is off by default.
 
 Speech and translation run on this computer's GPU. DeepL is available as an option with your own API key.
 
@@ -37,10 +37,10 @@ Needs Rust and the Xcode command line tools. It builds the app, downloads the tw
 versions, checked by SHA-256) and installs `/Applications/Parlo.app`, which lives in the menu bar.
 Models are downloaded from Settings, in the menu bar icon's menu.
 
-On first launch macOS asks for two permissions: **Accessibility** (System Settings › Privacy &
-Security › Accessibility), which the shortcuts need, and the microphone. The build is signed ad hoc,
-so after each reinstall macOS forgets the Accessibility permission (which "Paste automatically" also needs): remove Parlo from that list and
-turn it on again.
+Parlo needs two permissions: **Accessibility**, for the shortcuts and "Paste automatically", and the
+**microphone**. Settings shows what is missing, with a button for each. The build is signed ad hoc, so
+macOS forgets the Accessibility permission after each update or reinstall. Parlo clears the outdated
+entry and asks again when it starts: turn it on in the list, and the shortcuts work right away.
 
 To uninstall: quit Parlo from its menu, then delete `/Applications/Parlo.app`,
 `~/Library/Application Support/Parlo` (settings and models) and `~/Library/LaunchAgents/app.parlo.plist`.
@@ -70,7 +70,8 @@ To uninstall: quit Parlo, turn off "Start when I sign in", then delete `%LOCALAP
 | `src/worker.rs` | Runs inside those processes: transcribe.cpp and llama.cpp |
 | `src/models.rs` | Model list and downloader |
 | `src/update.rs` | Finds, downloads and installs new releases |
-| `src/wallpaper.rs` | Windows only. Bing image of the day: checks at start and every hour, applies new ones |
+| `src/permissions.rs` | macOS only. Accessibility and microphone permissions |
+| `src/wallpaper.rs` | Bing image of the day: checks at start and every hour, applies new ones |
 | `src/ui/` | GPUI windows: recording pill, translation popup, settings |
 
 The resident process holds no model, which is what keeps sign-in quick. Each engine runs in its own
@@ -120,7 +121,7 @@ cargo test --release
 parlo --transcribe clip.wav | cat      # 16 kHz mono WAV
 parlo --translate fr "some text" | cat
 parlo --update | cat                   # installs the latest release over this copy
-parlo --wallpaper | cat                # Windows: applies today's Bing image once
+parlo --wallpaper | cat                # applies today's Bing image once
 parlo --microphone 5 | cat             # records 5 s, reports the level and the text
 ```
 

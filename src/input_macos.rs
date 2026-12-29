@@ -1,7 +1,10 @@
 //! The mic hotkey and the Cmd+C+C detector, from one keyboard event tap on its own
 //! thread, plus the menu bar icon. The tap needs the Accessibility permission.
-use crate::{Event, clip, config::Hotkey, send};
+use crate::{Event, clip, config::Hotkey, permissions, send};
+use objc2::{rc::Retained, runtime::AnyObject};
+use objc2_app_kit::{NSEvent, NSEventMask};
 use std::{
+    cell::RefCell,
     ffi::c_void,
     sync::{
         Mutex,
@@ -33,12 +36,10 @@ unsafe extern "C" {
     fn CGEventGetIntegerValueField(event: Ref, field: u32) -> i64;
     fn CGEventGetFlags(event: Ref) -> u64;
     fn CGEventGetTimestamp(event: Ref) -> u64;
-    fn AXIsProcessTrustedWithOptions(options: Ref) -> bool;
     fn CGEventSourceFlagsState(state: u32) -> u64;
     fn CGEventCreateKeyboardEvent(source: Ref, key: u16, down: bool) -> Ref;
     fn CGEventSetFlags(event: Ref, flags: u64);
     fn CGEventPost(tap: u32, event: Ref);
-    static kAXTrustedCheckOptionPrompt: Ref;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -46,13 +47,11 @@ unsafe extern "C" {
     fn CFMachPortCreateRunLoopSource(alloc: Ref, port: Ref, order: isize) -> Ref;
     fn CFRunLoopGetCurrent() -> Ref;
     fn CFRunLoopAddSource(rl: Ref, source: Ref, mode: Ref);
-    fn CFRunLoopRun();
-    fn CFDictionaryCreate(alloc: Ref, keys: *const Ref, values: *const Ref, n: isize, kcb: Ref, vcb: Ref) -> Ref;
+    fn CFRunLoopRunInMode(mode: Ref, seconds: f64, return_after_one: bool) -> i32;
+    fn CFMachPortInvalidate(port: Ref);
     fn CFRelease(r: Ref);
     static kCFRunLoopCommonModes: Ref;
-    static kCFBooleanTrue: Ref;
-    static kCFTypeDictionaryKeyCallBacks: c_void;
-    static kCFTypeDictionaryValueCallBacks: c_void;
+    static kCFRunLoopDefaultMode: Ref;
 }
 
 const KEY_DOWN: u32 = 10;
@@ -79,76 +78,100 @@ fn mods(flags: u64) -> u32 {
         .sum()
 }
 
-/// Whether macOS lets Parlo see the keyboard. `ask` shows the system prompt.
-pub fn trusted(ask: bool) -> bool {
-    unsafe {
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [if ask { kCFBooleanTrue } else { std::ptr::null() }];
-        if !ask {
-            return AXIsProcessTrustedWithOptions(std::ptr::null());
-        }
-        let dict = CFDictionaryCreate(
-            std::ptr::null(),
-            keys.as_ptr(),
-            values.as_ptr(),
-            1,
-            &raw const kCFTypeDictionaryKeyCallBacks as Ref,
-            &raw const kCFTypeDictionaryValueCallBacks as Ref,
-        );
-        let ok = AXIsProcessTrustedWithOptions(dict);
-        CFRelease(dict);
-        ok
-    }
-}
-
 pub fn start(hotkey: Hotkey) {
     *HOTKEY.lock().unwrap() = Some(hotkey);
     std::thread::spawn(|| {
-        // Until the permission is granted the tap can't be made: ask once, then wait.
         let mut asked = false;
-        let tap = loop {
-            let tap = unsafe {
-                CGEventTapCreate(
-                    0, // kCGHIDEventTap
-                    0, // head insert
-                    0, // active: may swallow the hotkey
-                    1 << KEY_DOWN | 1 << KEY_UP,
-                    callback,
-                    std::ptr::null_mut(),
-                )
+        let mut started = false;
+        loop {
+            // Until the permission is granted the tap can't be made: ask once, then wait.
+            let tap = loop {
+                let tap = unsafe {
+                    CGEventTapCreate(
+                        0, // kCGHIDEventTap
+                        0, // head insert
+                        0, // active: may swallow the hotkey
+                        1 << KEY_DOWN | 1 << KEY_UP,
+                        callback,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if !tap.is_null() {
+                    break tap;
+                }
+                if !asked {
+                    asked = true;
+                    bound(false);
+                    permissions::ask_accessibility();
+                }
+                std::thread::sleep(Duration::from_secs(2));
             };
-            if !tap.is_null() {
-                break tap;
+            TAP.store(tap as *mut _, Relaxed);
+            bound(true);
+            if !started {
+                started = true;
+                send(Event::Ready(Instant::now()));
             }
-            if !asked {
-                asked = true;
-                BOUND.store(false, Relaxed);
-                send(Event::HotkeyBound(false));
-                trusted(true);
+            unsafe {
+                let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
+                CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
+                CGEventTapEnable(tap, true);
+                // A tap made before the permission was taken away stays dead when it comes
+                // back, so start over with a new one.
+                while permissions::accessibility() {
+                    CFRunLoopRunInMode(kCFRunLoopDefaultMode, 2.0, false);
+                }
+                TAP.store(std::ptr::null_mut(), Relaxed);
+                CFMachPortInvalidate(tap); // also takes its source off the run loop
+                CFRelease(source);
+                CFRelease(tap);
             }
-            std::thread::sleep(Duration::from_secs(2));
-        };
-        TAP.store(tap as *mut _, Relaxed);
-        BOUND.store(true, Relaxed);
-        send(Event::HotkeyBound(true));
-        send(Event::Ready(Instant::now()));
-        unsafe {
-            let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
-            CFRunLoopAddSource(CFRunLoopGetCurrent(), source, kCFRunLoopCommonModes);
-            CGEventTapEnable(tap, true);
-            CFRunLoopRun();
+            asked = true; // the user just turned it off, so don't ask for it
+            bound(false);
         }
     });
 }
 
+fn bound(ok: bool) {
+    BOUND.store(ok, Relaxed);
+    send(Event::HotkeyBound(ok));
+}
+
 pub fn rebind(hotkey: Hotkey) {
     *HOTKEY.lock().unwrap() = Some(hotkey);
+    capture(false);
     send(Event::HotkeyBound(BOUND.load(Relaxed)));
 }
 
+thread_local! {
+    static MONITOR: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+}
+
 /// While on, the next key press is reported as `HotkeyCaptured` instead of acting.
+/// Call on the main thread.
+///
+/// The tap sees keys first, but only exists with the Accessibility permission. Keys typed
+/// into Parlo's own window need no permission, so those are watched as well.
 pub fn capture(on: bool) {
     CAPTURING.store(on, Relaxed);
+    MONITOR.with_borrow_mut(|monitor| {
+        if let Some(m) = monitor.take() {
+            unsafe { NSEvent::removeMonitor(&m) };
+        }
+        if on {
+            let watch = block2::RcBlock::new(|event: std::ptr::NonNull<NSEvent>| {
+                if !CAPTURING.load(Relaxed) {
+                    return event.as_ptr();
+                }
+                let e = unsafe { event.as_ref() };
+                if !e.isARepeat() {
+                    captured(e.keyCode() as i64, mods(e.modifierFlags().0 as u64));
+                }
+                std::ptr::null_mut()
+            });
+            *monitor = unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::KeyDown, &watch) };
+        }
+    });
 }
 
 /// While on, Esc on its own is reported as `CancelDictation`.
@@ -284,15 +307,21 @@ fn standalone(code: i64) -> bool {
 }
 
 fn captured(code: i64, mods: u32) {
-    let pick = if code == KEY_ESCAPE && mods == 0 {
-        None
+    if let Some(pick) = pick(code, mods) {
+        CAPTURING.store(false, Relaxed);
+        send(Event::HotkeyCaptured(pick));
+    }
+}
+
+/// `Some(None)` keeps the current shortcut; `None` waits for a key that can be one.
+fn pick(code: i64, mods: u32) -> Option<Option<Hotkey>> {
+    if code == KEY_ESCAPE && mods == 0 {
+        Some(None)
     } else if mods & !4 == 0 && !standalone(code) {
-        return;
+        None
     } else {
-        Some(Hotkey { mods, vk: code as u32 })
-    };
-    CAPTURING.store(false, Relaxed);
-    send(Event::HotkeyCaptured(pick));
+        Some(Some(Hotkey { mods, vk: code as u32 }))
+    }
 }
 
 fn name(code: u32) -> Option<&'static str> {
@@ -398,4 +427,20 @@ fn icon() -> Option<tray_icon::Icon> {
     }
     buf.truncate(info.buffer_size());
     tray_icon::Icon::from_rgba(buf, info.width, info.height).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picks_only_keys_that_can_be_shortcuts() {
+        let hotkey = |mods, vk| Some(Some(Hotkey { mods, vk }));
+        assert_eq!(pick(KEY_ESCAPE, 0), Some(None));
+        assert_eq!(pick(2, 0), None); // D
+        assert_eq!(pick(2, 4), None); // Shift+D
+        assert_eq!(pick(2, 8), hotkey(8, 2)); // Cmd+D
+        assert_eq!(pick(96, 0), hotkey(0, 96)); // F5
+        assert_eq!(pick(176, 0), hotkey(0, 176)); // a media key
+    }
 }

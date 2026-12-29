@@ -154,9 +154,6 @@ pub fn relaunch() -> Result<(), String> {
     let mut command = Command::new(app.join(PROGRAM));
     #[cfg(not(windows))]
     let mut command = {
-        // The new signature makes the old Accessibility entry useless but still listed as
-        // on. Clearing it lets macOS ask again.
-        let _ = Command::new("/usr/bin/tccutil").args(["reset", "Accessibility", "app.parlo"]).status();
         let mut open = Command::new("/usr/bin/open");
         open.arg("-n").arg(app).arg("--args");
         open
