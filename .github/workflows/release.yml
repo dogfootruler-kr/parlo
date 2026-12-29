@@ -1,0 +1,75 @@
+# Tests every push. When Cargo.toml has a version without a release, also publishes it.
+name: Release
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.read.outputs.tag }}
+      new: ${{ steps.read.outputs.new }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Unexpected version $tag"; exit 1; }
+          released=$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate --jq '.[].tag_name')
+          new=true
+          if [ "$GITHUB_EVENT_NAME" != push ] || grep -qxF "$tag" <<<"$released"; then new=false; fi
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "new=$new" >>"$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            package: ./install.ps1 -Package
+          - os: macos-15
+            package: ./install.sh --package
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup update stable --no-self-update && rustup default stable
+      - run: cargo test --locked
+      - if: needs.version.outputs.new == 'true'
+        run: ${{ matrix.package }}
+      - if: needs.version.outputs.new == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.os }}
+          path: |
+            target/parlo-windows-x64.zip
+            target/parlo-macos-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [version, build]
+    if: needs.version.outputs.new == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release create "$TAG" parlo-windows-x64.zip parlo-macos-arm64.tar.gz \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Parlo ${TAG#v}" --generate-notes

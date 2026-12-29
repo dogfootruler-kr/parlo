@@ -1,5 +1,7 @@
 # Builds Parlo, fetches the two engines and installs to %LOCALAPPDATA%\Programs\Parlo.
 # Safe to run again after changing the code: settings and models are kept.
+# With -Package it installs nothing and makes target\parlo-windows-x64.zip, the release download.
+param([switch]$Package)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Set-Location $PSScriptRoot
@@ -22,7 +24,7 @@ $engines = @(
     }
 )
 
-cargo build --release
+cargo build --release --locked
 if ($LASTEXITCODE) { throw 'The build failed' }
 
 foreach ($e in $engines) {
@@ -45,6 +47,24 @@ foreach ($e in $engines) {
     # Also beside the build output, so `cargo run --release` works.
     New-Item -ItemType Directory -Force "target\release\$($e.name)" | Out-Null
     Copy-Item "$ready\*.dll" "target\release\$($e.name)" -Force
+}
+
+if ($Package) {
+    $files = "$PSScriptRoot\target\package"
+    $zip = "$PSScriptRoot\target\parlo-windows-x64.zip"
+    if (Test-Path $files) { Remove-Item $files -Recurse -Force }
+    if (Test-Path $zip) { Remove-Item $zip -Force }
+    New-Item -ItemType Directory -Force $files | Out-Null
+    Copy-Item 'target\release\parlo.exe', 'assets\THIRD-PARTY.txt' $files
+    foreach ($e in $engines) {
+        New-Item -ItemType Directory "$files\$($e.name)" | Out-Null
+        foreach ($d in $e.dlls) { Copy-Item "$cache\$($e.name)\$d.dll" "$files\$($e.name)" }
+    }
+    # Named one by one: with "." every path in the archive would start with "./".
+    & "$env:SystemRoot\System32\tar.exe" -a -cf $zip -C $files (Get-ChildItem $files -Name)
+    if ($LASTEXITCODE) { throw "Couldn't make $zip" }
+    Write-Host "Made $zip"
+    exit
 }
 
 # Close a running copy, including its engine processes, so the files can be replaced.

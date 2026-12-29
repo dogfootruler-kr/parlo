@@ -1,9 +1,13 @@
 #!/bin/bash
 # Builds Parlo, fetches the two engines and installs /Applications/Parlo.app (macOS, Apple silicon).
 # Safe to run again after changing the code: settings and models are kept.
+# With --package it installs nothing and makes target/parlo-macos-arm64.tar.gz, the release download.
 set -euo pipefail
 cd "$(dirname "$0")"
+package=0
+[ "${1:-}" = --package ] && package=1
 app="/Applications/Parlo.app"
+[ "$package" = 1 ] && app="$PWD/target/package/Parlo.app"
 cache="$PWD/target/engines"
 
 # Pinned: src/worker.rs mirrors the struct layouts of exactly these builds.
@@ -13,7 +17,8 @@ engines=(
 )
 
 [ "$(uname -m)" = arm64 ] || { echo "Parlo for macOS needs Apple silicon"; exit 1; }
-cargo build --release
+cargo build --release --locked
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 
 for e in "${engines[@]}"; do
   IFS='|' read -r name url sha libs <<<"$e"
@@ -39,7 +44,7 @@ done
 # Close a running copy, including its engine processes, so the files can be replaced.
 first_install=1
 [ -d "$app" ] && first_install=0
-if pgrep -x parlo >/dev/null; then
+if [ "$package" = 0 ] && pgrep -x parlo >/dev/null; then
   target/release/parlo --quit || true
   for _ in $(seq 30); do pgrep -x parlo >/dev/null || break; sleep 0.1; done
   pkill -x parlo || true
@@ -55,6 +60,8 @@ for e in "${engines[@]}"; do
   cp "$cache/$name"/*.dylib "$app/Contents/MacOS/$name/"
 done
 
+cp assets/THIRD-PARTY.txt "$app/Contents/Resources/"
+
 # The app icon, from the PNGs inside the Windows icon file.
 iconset="$cache/Parlo.iconset"
 rm -rf "$iconset" && mkdir -p "$iconset"
@@ -69,7 +76,7 @@ for i in range(struct.unpack('<H', b[4:6])[0]):
 EOF
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/Parlo.icns"
 
-cat >"$app/Contents/Info.plist" <<'EOF'
+cat >"$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -80,8 +87,8 @@ cat >"$app/Contents/Info.plist" <<'EOF'
   <key>CFBundleExecutable</key><string>parlo</string>
   <key>CFBundleIconFile</key><string>Parlo</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
@@ -92,6 +99,13 @@ EOF
 
 # Ad hoc: macOS asks for Accessibility again after each rebuild, since the signature changes.
 codesign --force --deep --sign - "$app"
+
+if [ "$package" = 1 ]; then
+  archive="$PWD/target/parlo-macos-arm64.tar.gz"
+  COPYFILE_DISABLE=1 tar -czf "$archive" -C "$(dirname "$app")" Parlo.app
+  echo "Made $archive"
+  exit
+fi
 
 # On by default; after that the switch in Settings decides.
 if [ "$first_install" = 1 ]; then

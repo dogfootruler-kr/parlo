@@ -1,8 +1,9 @@
 use super::*;
 use crate::{
-    DEEPL, Parlo, apply_keep_loaded, clip, config, input, lang,
+    DEEPL, Parlo, apply_keep_loaded, check_for_update, clip, config, input, install_update, lang,
     models::{Kind, MODELS, Model},
     start_download,
+    update::{self, State, VERSION},
 };
 use gpui::{AnyElement, Context, Stateful, TitlebarOptions, size};
 use std::sync::atomic::Ordering::Relaxed;
@@ -279,6 +280,68 @@ fn deepl_row(t: Theme, p: &Parlo) -> Stateful<Div> {
         })
 }
 
+/// None for a build run from cargo's target folder, which never updates.
+fn update_card(t: Theme, p: &Parlo) -> Option<Div> {
+    update::installed()?;
+    let status = match &p.update {
+        State::Idle => format!("Parlo {VERSION}"),
+        State::Busy => "Looking for a new version…".into(),
+        State::Current => format!("Parlo {VERSION} is the latest version"),
+        State::Ready(v) if cfg!(windows) => format!("Parlo {v} is ready. Installing it takes a second."),
+        State::Ready(v) => format!("Parlo {v} is ready. macOS will ask for the Accessibility permission again."),
+        State::Failed(e) => e.clone(),
+    };
+    let failed = matches!(p.update, State::Failed(_));
+    let action = match p.update {
+        State::Busy => None,
+        State::Ready(_) => Some(button(t, "install-update", "Restart and update").on_click(|_, _, cx| install_update(cx))),
+        _ => Some(button(t, "check-update", "Check now").on_click(|_, _, cx| check_for_update(cx))),
+    };
+    let about = if cfg!(windows) {
+        "Looks for new versions on GitHub and installs them while you’re not using Parlo."
+    } else {
+        "Looks for new versions on GitHub and tells you when one is ready."
+    };
+    let auto = switch(t, "auto-update", p.cfg.auto_update, "Update automatically", about, |cx| {
+        let p = cx.global_mut::<Parlo>();
+        p.cfg.auto_update = !p.cfg.auto_update;
+        p.cfg.save();
+    });
+    let status = div()
+        .flex_1()
+        .min_w_0()
+        .text_size(px(13.0))
+        .text_color(if failed { t.danger } else { t.muted })
+        .child(status);
+    let row = div().flex().items_center().gap_4().min_h(px(32.0)).child(status).children(action);
+    Some(card(t).p_3().gap_3().child(auto).child(row))
+}
+
+#[cfg(windows)]
+fn wallpaper_card(t: Theme, p: &Parlo) -> Option<Div> {
+    use crate::wallpaper::{Job, WALLPAPER};
+    Some(card(t).p_3().child(switch(
+        t,
+        "wallpaper",
+        p.cfg.daily_wallpaper,
+        "Daily wallpaper",
+        "Puts Bing’s image of the day on your desktop and lock screen.",
+        |cx| {
+            let p = cx.global_mut::<Parlo>();
+            p.cfg.daily_wallpaper = !p.cfg.daily_wallpaper;
+            p.cfg.save();
+            p.notice = None;
+            let job = if p.cfg.daily_wallpaper { Job::TurnOn } else { Job::Stop };
+            let _ = WALLPAPER.send(job);
+        },
+    )))
+}
+
+#[cfg(not(windows))]
+fn wallpaper_card(_: Theme, _: &Parlo) -> Option<Div> {
+    None
+}
+
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(window);
@@ -434,6 +497,7 @@ impl Render for Settings {
                             .child(div().flex().flex_wrap().gap_2().children(languages)),
                     )
                     .child(div().h_2())
+                    .children(wallpaper_card(t, p))
                     .child(card(t).p_3().gap_4().child(switch(
                         t,
                         "autostart",
@@ -458,7 +522,8 @@ impl Render for Settings {
                             p.cfg.save();
                             apply_keep_loaded(cx);
                         },
-                    ))),
+                    )))
+                    .children(update_card(t, p)),
             )
     }
 }

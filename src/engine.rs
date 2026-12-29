@@ -20,7 +20,7 @@ use std::{
 pub static KEEP: AtomicBool = AtomicBool::new(false);
 const IDLE: Duration = Duration::from_secs(if cfg!(feature = "loopback") { 5 } else { 20 * 60 });
 #[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub fn agent(timeout: Option<Duration>) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
