@@ -97,8 +97,11 @@ cat >"$app/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad hoc: macOS asks for Accessibility again after each rebuild, since the signature changes.
-codesign --force --deep --sign - "$app"
+# Permissions belong to the signature. With the "Parlo Signing" certificate they survive updates; without
+# it the build is signed ad hoc, and macOS asks for Accessibility again after each one. The certificate is
+# self-signed, so it isn't listed as valid (-v), but its fingerprint works.
+identity=$(security find-identity -p codesigning | awk '/"Parlo Signing"/ && !found { print $2; found = 1 }')
+codesign --force --deep --sign "${identity:--}" "$app"
 
 if [ "$package" = 1 ]; then
   archive="$PWD/target/parlo-macos-arm64.tar.gz"

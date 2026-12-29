@@ -374,8 +374,8 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const QUIET: Duration = Duration::from_secs(20 * 60);
 
 /// Looks for a new version shortly after starting and then every few hours. On Windows
-/// it is installed once Parlo hasn't been used for a while. On macOS an update loses the
-/// Accessibility permission, so it waits for a click in Settings.
+/// it is installed once Parlo hasn't been used for a while. On macOS it waits for a click
+/// in Settings.
 fn keep_updated(cx: &mut App) {
     if update::installed().is_none() {
         return;

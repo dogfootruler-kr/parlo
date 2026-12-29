@@ -15,9 +15,8 @@ Speech and translation run on this computer's GPU. DeepL is available as an opti
 
 Parlo updates itself from [the latest release](https://github.com/dogfootruler-kr/parlo/releases/latest).
 It asks GitHub for a new version a minute after starting and every 6 hours. On Windows it installs one
-once Parlo has been idle for 20 minutes. On macOS it tells you, and you install it from Settings, because
-macOS asks for the Accessibility permission again after each update. "Update automatically" in Settings
-turns the checks off.
+once Parlo has been idle for 20 minutes. On macOS it tells you, and you install it from Settings.
+"Update automatically" in Settings turns the checks off.
 
 **Windows:** unpack `parlo-windows-x64.zip` into `%LOCALAPPDATA%\Programs\Parlo` and start `parlo.exe`.
 It isn't signed, so SmartScreen may ask first.
@@ -38,9 +37,12 @@ versions, checked by SHA-256) and installs `/Applications/Parlo.app`, which live
 Models are downloaded from Settings, in the menu bar icon's menu.
 
 Parlo needs two permissions: **Accessibility**, for the shortcuts and "Paste automatically", and the
-**microphone**. Settings shows what is missing, with a button for each. The build is signed ad hoc, so
-macOS forgets the Accessibility permission after each update or reinstall. Parlo clears the outdated
-entry and asks again when it starts: turn it on in the list, and the shortcuts work right away.
+**microphone**. Settings shows what is missing, with a button for each.
+
+Releases are signed with the self-signed certificate "Parlo Signing", so macOS keeps the permissions
+across updates. `install.sh` uses it too if it is in your keychain. Otherwise it signs ad hoc, and macOS
+forgets the Accessibility permission after each install: Parlo then clears the outdated entry and asks
+again when it starts.
 
 To uninstall: quit Parlo from its menu, then delete `/Applications/Parlo.app`,
 `~/Library/Application Support/Parlo` (settings and models) and `~/Library/LaunchAgents/app.parlo.plist`.
@@ -108,6 +110,10 @@ Change `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, com
 When a version has no release yet, `.github/workflows/release.yml` tests and packages it on Windows and
 macOS, then publishes it with a `v` tag. Installed copies pick it up from there. If either build fails,
 nothing is published.
+
+The macOS build is signed with the certificate in the repository secrets `MACOS_SIGNING_P12` (base64) and
+`MACOS_SIGNING_PASSWORD`. With a different certificate, everyone has to grant the permissions again, and
+the fingerprint in the workflow has to change.
 
 `./install.ps1 -Package` and `./install.sh --package` make the same archives locally.
 

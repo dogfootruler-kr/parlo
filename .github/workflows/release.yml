@@ -45,8 +45,29 @@ jobs:
       - uses: actions/checkout@v7
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo test --locked
+      # Every release needs the same certificate, or macOS forgets the permissions Parlo was given.
+      - if: needs.version.outputs.new == 'true' && runner.os == 'macOS'
+        env:
+          P12: ${{ secrets.MACOS_SIGNING_P12 }}
+          PASSWORD: ${{ secrets.MACOS_SIGNING_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          lock=$(uuidgen)
+          security create-keychain -p "$lock" "$keychain"
+          security set-keychain-settings "$keychain"
+          security unlock-keychain -p "$lock" "$keychain"
+          base64 -D <<<"$P12" >"$RUNNER_TEMP/signing.p12"
+          security import "$RUNNER_TEMP/signing.p12" -k "$keychain" -P "$PASSWORD" -T /usr/bin/codesign
+          rm "$RUNNER_TEMP/signing.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$lock" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
       - if: needs.version.outputs.new == 'true'
         run: ${{ matrix.package }}
+      - if: needs.version.outputs.new == 'true' && runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict \
+            -R='identifier "app.parlo" and certificate leaf = H"cd10cba12a1c1016e227e15bd4107c101b5aeda1"' \
+            target/package/Parlo.app
       - if: needs.version.outputs.new == 'true'
         uses: actions/upload-artifact@v7
         with:

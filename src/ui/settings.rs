@@ -314,8 +314,7 @@ fn update_card(t: Theme, p: &Parlo) -> Option<Div> {
         State::Idle => format!("Parlo {VERSION}"),
         State::Busy => "Looking for a new version…".into(),
         State::Current => format!("Parlo {VERSION} is the latest version"),
-        State::Ready(v) if cfg!(windows) => format!("Parlo {v} is ready. Installing it takes a second."),
-        State::Ready(v) => format!("Parlo {v} is ready. macOS will ask for the Accessibility permission again."),
+        State::Ready(v) => format!("Parlo {v} is ready. Installing it takes a second."),
         State::Failed(e) => e.clone(),
     };
     let failed = matches!(p.update, State::Failed(_));
